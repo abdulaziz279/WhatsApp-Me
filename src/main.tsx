@@ -16,10 +16,11 @@ window.addEventListener('vite:preloadError', (event) => {
   }
 });
 
-// Clear retry flag after a clean boot
+// Clear retry flags after a clean boot
 window.setTimeout(() => {
   try {
     sessionStorage.removeItem('whatsapp-me-preload-retried');
+    sessionStorage.removeItem('whatsapp-me-asset-recover');
   } catch {
     // ignore
   }
@@ -56,7 +57,6 @@ try {
 const rootEl = document.getElementById('root');
 if (rootEl) {
   try {
-    rootEl.setAttribute('data-booted', '1');
     createRoot(rootEl).render(<App />);
   } catch (err) {
     console.error('Failed to mount WhatsApp Me:', err);

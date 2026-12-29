@@ -62,20 +62,29 @@
         } catch (e) {}
 
         // Guard against blank white screen if an asset fails to load or throws before React mounts
+        var errorShown = false;
         function showBootError(detail) {
           var root = document.getElementById('root');
-          if (!root || root.getAttribute('data-booted') === '1') return;
+          if (!root || root.getAttribute('data-booted') === '1' || errorShown) return;
+          errorShown = true;
+          var isDark = document.documentElement.classList.contains('dark');
+          var cardBg = isDark ? '#202c33' : '#ffffff';
+          var cardText = isDark ? '#e9edef' : '#111b21';
+          var subText = isDark ? '#aebac1' : '#54656f';
+          var borderCol = isDark ? 'rgba(255,255,255,.1)' : 'rgba(0,0,0,.08)';
+          var secBg = isDark ? '#2a3942' : '#ffffff';
+          var safeDetail = detail
+            ? String(detail).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            : 'A cached update or network interruption prevented the app from starting.';
           root.innerHTML =
             '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:Plus Jakarta Sans,-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;text-align:center;">' +
-              '<div style="max-width:380px;width:100%;background:#ffffff;color:#111b21;border-radius:16px;padding:28px 24px;box-shadow:0 8px 30px rgba(0,0,0,.08);border:1px solid rgba(0,0,0,.08);">' +
-                '<img src="./icon.svg" alt="WhatsApp Me" style="width:56px;height:56px;border-radius:14px;margin:0 auto 16px;display:block;" />' +
+              '<div style="max-width:400px;width:100%;background:' + cardBg + ';color:' + cardText + ';border-radius:16px;padding:28px 24px;box-shadow:0 8px 30px rgba(0,0,0,.12);border:1px solid ' + borderCol + ';">' +
+                '<div style="width:56px;height:56px;border-radius:14px;background:#008069;color:#fff;font-weight:700;font-size:22px;display:flex;align-items:center;justify-content:center;margin:0 auto 16px;">W</div>' +
                 '<h1 style="margin:0 0 8px;font-size:18px;font-weight:700;">WhatsApp Me couldn&#39;t finish loading</h1>' +
-                '<p style="margin:0 0 18px;font-size:13px;line-height:1.5;color:#54656f;">' +
-                  (detail ? String(detail).replace(/</g, '&lt;') : 'A cached update or network interruption prevented the app from starting.') +
-                '</p>' +
+                '<p style="margin:0 0 18px;font-size:13px;line-height:1.55;color:' + subText + ';">' + safeDetail + '</p>' +
                 '<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">' +
                   '<button onclick="location.reload()" style="min-height:42px;padding:0 18px;border:0;border-radius:10px;background:#008069;color:#fff;font-size:13px;font-weight:600;cursor:pointer;">Reload</button>' +
-                  '<button id="wm-reset-cache" style="min-height:42px;padding:0 16px;border:1px solid rgba(0,0,0,.15);border-radius:10px;background:#fff;color:#111b21;font-size:13px;font-weight:600;cursor:pointer;">Clear Cache &amp; Reload</button>' +
+                  '<button id="wm-reset-cache" style="min-height:42px;padding:0 16px;border:1px solid ' + borderCol + ';border-radius:10px;background:' + secBg + ';color:' + cardText + ';font-size:13px;font-weight:600;cursor:pointer;">Clear Cache &amp; Reload</button>' +
                 '</div>' +
               '</div>' +
             '</div>';
@@ -98,23 +107,70 @@
           }
         }
 
+        function isUnbuiltSourceScript(el) {
+          if (!el || el.tagName !== 'SCRIPT') return false;
+          var src = el.getAttribute('src') || '';
+          return src.indexOf('/src/main.tsx') !== -1 || src.indexOf('/src/main.ts') !== -1;
+        }
+
+        // Automatically recover once if a stale cached index.html points to old GitHub Pages chunk hashes
+        function tryRecoverStaleAsset() {
+          try {
+            var key = 'whatsapp-me-asset-recover';
+            if (!sessionStorage.getItem(key)) {
+              sessionStorage.setItem(key, '1');
+              var tasks = [];
+              if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+                tasks.push(navigator.serviceWorker.getRegistrations().then(function (regs) {
+                  return Promise.all(regs.map(function (r) { return r.unregister(); }));
+                }));
+              }
+              if (window.caches && caches.keys) {
+                tasks.push(caches.keys().then(function (keys) {
+                  return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+                }));
+              }
+              Promise.all(tasks).finally(function () { location.reload(); });
+              return true;
+            }
+          } catch (e) {}
+          return false;
+        }
+
         window.addEventListener('error', function (e) {
           var target = e.target;
           var root = document.getElementById('root');
           if (root && root.getAttribute('data-booted') === '1') return;
           if (target && target.tagName === 'SCRIPT') {
-            showBootError('A required app file failed to load. If this site was just deployed, clear cache and reload.');
+            if (isUnbuiltSourceScript(target)) {
+              showBootError('GitHub Pages is serving the raw source folder instead of the built app. Open your repository Settings -> Pages and set Source to "GitHub Actions", then re-run the Deploy to GitHub Pages workflow.');
+              return;
+            }
+            if (!tryRecoverStaleAsset()) {
+              showBootError('A required app file failed to load. If this site was just redeployed, tap Clear Cache & Reload.');
+            }
+          } else if (target && target.tagName === 'LINK' && target.getAttribute('rel') === 'modulepreload') {
+            if (!tryRecoverStaleAsset()) {
+              showBootError('An app bundle could not be loaded after deployment. Tap Clear Cache & Reload.');
+            }
           } else if (e.message) {
             showBootError(e.message);
           }
         }, true);
 
-        // If raw unbuilt source index.html is served directly by GitHub Pages, /src/main.tsx fails quickly;
-        // also guard against silent boot hangs.
+        window.addEventListener('unhandledrejection', function (e) {
+          var root = document.getElementById('root');
+          if (root && root.getAttribute('data-booted') === '1') return;
+          var reason = e && e.reason;
+          var msg = reason && (reason.message || String(reason));
+          if (msg) showBootError(msg);
+        });
+
+        // Guard against silent boot hangs.
         window.setTimeout(function () {
           var root = document.getElementById('root');
           if (root && root.getAttribute('data-booted') !== '1' && root.querySelector('#wm-boot-splash')) {
-            showBootError('The app is taking longer than expected to load. Check your connection or clear cached files.');
+            showBootError('The app is taking longer than expected to load. Check your connection or tap Clear Cache & Reload.');
           }
         }, 12000);
       })();
@@ -123,7 +179,7 @@
   <body class="bg-[#f0f2f5] text-[#111b21] dark:bg-[#111b21] dark:text-[#e9edef] antialiased selection:bg-[#00a884]/25">
     <div id="root">
       <div id="wm-boot-splash" style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;">
-        <img src="./icon.svg" alt="WhatsApp Me" style="width:56px;height:56px;border-radius:14px;" />
+        <img src="./icon.svg" alt="WhatsApp Me" style="width:56px;height:56px;border-radius:14px;" onerror="this.style.display='none'" />
         <p style="margin-top:14px;font-size:13px;opacity:0.7;">Loading WhatsApp Me...</p>
       </div>
     </div>

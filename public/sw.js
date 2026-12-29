@@ -1,4 +1,4 @@
-const CACHE_NAME = 'whatsapp-me-shell-v5';
+const CACHE_NAME = 'whatsapp-me-shell-v6';
 
 const SHELL_ASSETS = [
   './',
@@ -66,6 +66,9 @@ self.addEventListener('fetch', (event) => {
   // Only cache same-origin requests
   if (url.origin !== self.location.origin) return;
 
+  // Never cache the service worker script itself so updates apply promptly
+  if (url.pathname.endsWith('/sw.js')) return;
+
   // Navigation requests: network first with no-cache so GitHub Pages redeploys always pick up fresh chunk hashes
   if (req.mode === 'navigate') {
     event.respondWith(
@@ -73,33 +76,46 @@ self.addEventListener('fetch', (event) => {
         .then((res) => {
           if (res && res.ok) {
             const clone = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put('./index.html', clone));
+            caches.open(CACHE_NAME).then((cache) => cache.put('./index.html', clone)).catch(() => undefined);
           }
           return res;
         })
-        .catch(() => caches.match('./index.html').then((r) => r || caches.match('./')))
+        .catch(() =>
+          caches
+            .match('./index.html')
+            .then((r) => r || caches.match('./'))
+            .then((r) => r || Response.error())
+        )
     );
     return;
   }
 
-  // Never serve/cache HTML 404 fallback pages for JS/CSS assets
+  // Never serve/cache HTML 404 fallback pages for JS/CSS/media assets
   const isCodeAsset = /\.(js|mjs|css|json|webmanifest|svg|png|jpg|jpeg|webp|woff2?)(\?.*)?$/i.test(url.pathname);
 
-  // Static assets: stale-while-revalidate with content-type validation
+  // Static assets: stale-while-revalidate with content-type validation & safe Response.error() fallback
   event.respondWith(
     caches.match(req).then((cached) => {
+      const cachedIsBadHtml =
+        cached && isCodeAsset && (cached.headers.get('content-type') || '').includes('text/html');
+      const safeCached = cachedIsBadHtml ? undefined : cached;
+
       const networkFetch = fetch(req)
         .then((res) => {
           const contentType = res.headers.get('content-type') || '';
           const isBadHtmlForAsset = isCodeAsset && contentType.includes('text/html');
-          if (res && res.ok && res.type === 'basic' && !isBadHtmlForAsset) {
+          if (isBadHtmlForAsset) {
+            return Response.error();
+          }
+          if (res && res.ok && res.type === 'basic') {
             const clone = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)).catch(() => undefined);
           }
           return res;
         })
-        .catch(() => cached);
-      return cached || networkFetch;
+        .catch(() => safeCached || Response.error());
+
+      return safeCached || networkFetch;
     })
   );
 });
@@ -156,7 +172,6 @@ self.addEventListener('notificationclick', (event) => {
             client.postMessage({ type: 'OPEN_CALLS' });
           }
           if (targetHash && 'navigate' in client && !client.url.includes(targetHash)) {
-            // Focus first, message handles instant SPA navigation without reload
             return client.focus();
           }
           return client.focus();

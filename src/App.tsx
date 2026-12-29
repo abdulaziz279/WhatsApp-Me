@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ChatApp } from './components/ChatApp';
 import { ProfileSetupView } from './components/ProfileSetupView';
@@ -24,6 +25,10 @@ function AppShell() {
 }
 
 export default function App() {
+  useEffect(() => {
+    document.getElementById('root')?.setAttribute('data-booted', '1');
+  }, []);
+
   return (
     <ErrorBoundary>
       <AuthProvider>

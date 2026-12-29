@@ -5,21 +5,36 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>WhatsApp Me</title>
     <script>
-      // GitHub Pages SPA fallback: redirect any unknown or nested path back to the real app root
+      // GitHub Pages SPA fallback: redirect unknown nested paths back to the real app root without redirect loops
       (function () {
         var l = window.location;
         var host = l.hostname || '';
-        var isGithubProjectPage = /\.github\.io$/i.test(host);
         var parts = l.pathname.split('/').filter(Boolean);
-        var rootPath = '/';
+        var isFileAsset = /\.(js|mjs|css|json|webmanifest|svg|png|jpg|jpeg|webp|ico|woff2?|map)$/i.test(l.pathname);
+        if (isFileAsset) return;
 
-        if (isGithubProjectPage && parts.length > 0) {
+        var isGithubHost = /\.github\.io$/i.test(host);
+        var isProjectPage =
+          isGithubHost &&
+          parts.length > 0 &&
+          (parts.length > 1 || (l.pathname.charAt(l.pathname.length - 1) === '/' && !/\.html?$/i.test(parts[0])));
+
+        // Avoid treating a missing route on a user/org site (username.github.io/missing) as a repo name
+        var rootPath = '/';
+        if (isProjectPage && parts[0]) {
           rootPath = '/' + parts[0] + '/';
         }
 
-        // Preserve hash route (e.g. #/chat/abc) and query string
         var hash = l.hash && l.hash !== '#' ? l.hash : '';
         var target = l.origin + rootPath + (l.search || '') + (hash || '#/');
+
+        try {
+          var guardKey = 'whatsapp-me-404-redirected';
+          if (sessionStorage.getItem(guardKey) === l.href) {
+            return;
+          }
+          sessionStorage.setItem(guardKey, l.href);
+        } catch (e) {}
 
         if (l.pathname !== rootPath) {
           l.replace(target);
@@ -55,7 +70,9 @@
       (function () {
         var host = window.location.hostname || '';
         var parts = window.location.pathname.split('/').filter(Boolean);
-        var rootPath = /\.github\.io$/i.test(host) && parts.length > 0 ? '/' + parts[0] + '/' : '/';
+        var isGithubHost = /\.github\.io$/i.test(host);
+        var isProjectPage = isGithubHost && parts.length > 0 && parts.length > 1;
+        var rootPath = isProjectPage ? '/' + parts[0] + '/' : '/';
         var el = document.getElementById('home-link');
         if (el) el.setAttribute('href', rootPath);
       })();

@@ -73,8 +73,18 @@ function persistSavedAccounts(list: SavedAccount[]) {
 }
 
 function applyTheme(theme?: 'light' | 'dark' | 'system') {
-  const mode = theme || (localStorage.getItem('chatflow-theme') as 'light' | 'dark' | 'system') || 'system';
-  localStorage.setItem('chatflow-theme', mode);
+  let savedTheme: 'light' | 'dark' | 'system' = 'system';
+  try {
+    savedTheme = (localStorage.getItem('chatflow-theme') as 'light' | 'dark' | 'system') || 'system';
+  } catch {
+    // ignore storage restrictions
+  }
+  const mode = theme || savedTheme;
+  try {
+    localStorage.setItem('chatflow-theme', mode);
+  } catch {
+    // ignore storage restrictions
+  }
   const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches;
   const shouldDark = mode === 'dark' || (mode === 'system' && prefersDark);
   document.documentElement.classList.toggle('dark', shouldDark);
