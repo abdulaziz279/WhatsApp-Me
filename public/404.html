@@ -5,16 +5,60 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>WhatsApp Me</title>
     <script>
-      // GitHub Pages SPA fallback: redirect any unknown path back to the app root while keeping hash
+      // GitHub Pages SPA fallback: redirect any unknown or nested path back to the real app root
       (function () {
         var l = window.location;
-        var base = l.pathname.split('/').slice(0, -1).join('/') + '/';
-        if (!l.pathname.endsWith('/')) {
-          var target = base + (l.search || '') + (l.hash || '#/');
+        var host = l.hostname || '';
+        var isGithubProjectPage = /\.github\.io$/i.test(host);
+        var parts = l.pathname.split('/').filter(Boolean);
+        var rootPath = '/';
+
+        if (isGithubProjectPage && parts.length > 0) {
+          rootPath = '/' + parts[0] + '/';
+        }
+
+        // Preserve hash route (e.g. #/chat/abc) and query string
+        var hash = l.hash && l.hash !== '#' ? l.hash : '';
+        var target = l.origin + rootPath + (l.search || '') + (hash || '#/');
+
+        if (l.pathname !== rootPath) {
           l.replace(target);
         }
       })();
     </script>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: #f0f2f5;
+        color: #111b21;
+        text-align: center;
+        padding: 24px;
+      }
+      a {
+        color: #008069;
+        font-weight: 600;
+        text-decoration: none;
+      }
+    </style>
   </head>
-  <body></body>
+  <body>
+    <div>
+      <p>Redirecting to WhatsApp Me...</p>
+      <p><a id="home-link" href="./">Open WhatsApp Me</a></p>
+    </div>
+    <script>
+      (function () {
+        var host = window.location.hostname || '';
+        var parts = window.location.pathname.split('/').filter(Boolean);
+        var rootPath = /\.github\.io$/i.test(host) && parts.length > 0 ? '/' + parts[0] + '/' : '/';
+        var el = document.getElementById('home-link');
+        if (el) el.setAttribute('href', rootPath);
+      })();
+    </script>
+  </body>
 </html>

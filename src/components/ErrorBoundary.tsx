@@ -29,14 +29,38 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
             <p className="mt-2 text-sm text-[#54656f] dark:text-[#aebac1]">
               {this.state.message.startsWith('{') ? 'A database permission or sync error occurred. Please reload.' : this.state.message}
             </p>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="mt-6 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#008069] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#006d59]"
-            >
-              <RefreshCw className="h-4 w-4" />
-              Reload App
-            </button>
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#008069] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#006d59]"
+              >
+                <RefreshCw className="h-4 w-4" />
+                Reload App
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const tasks: Promise<unknown>[] = [];
+                  if (navigator.serviceWorker?.getRegistrations) {
+                    tasks.push(
+                      navigator.serviceWorker.getRegistrations().then((regs) =>
+                        Promise.all(regs.map((r) => r.unregister()))
+                      )
+                    );
+                  }
+                  if ('caches' in window) {
+                    tasks.push(
+                      caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+                    );
+                  }
+                  void Promise.all(tasks).finally(() => window.location.reload());
+                }}
+                className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-black/15 px-4 py-2.5 text-sm font-medium text-[#111b21] transition-colors hover:bg-black/5 dark:border-white/15 dark:text-[#e9edef] dark:hover:bg-white/10"
+              >
+                Clear Cache
+              </button>
+            </div>
           </div>
         </div>
       );

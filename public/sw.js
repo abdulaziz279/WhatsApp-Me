@@ -1,4 +1,4 @@
-const CACHE_NAME = 'whatsapp-me-shell-v3';
+const CACHE_NAME = 'whatsapp-me-shell-v4';
 
 const SHELL_ASSETS = [
   './',
@@ -46,10 +46,10 @@ self.addEventListener('fetch', (event) => {
   // Only cache same-origin requests
   if (url.origin !== self.location.origin) return;
 
-  // Navigation requests: network first with cached app shell fallback (great for offline + GH Pages)
+  // Navigation requests: network first with no-cache so GitHub Pages redeploys always pick up fresh chunk hashes
   if (req.mode === 'navigate') {
     event.respondWith(
-      fetch(req)
+      fetch(req, { cache: 'no-cache' })
         .then((res) => {
           if (res && res.ok) {
             const clone = res.clone();
@@ -62,12 +62,17 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static assets: stale-while-revalidate
+  // Never serve/cache HTML 404 fallback pages for JS/CSS assets
+  const isCodeAsset = /\.(js|mjs|css|json|webmanifest|svg|png|jpg|jpeg|webp|woff2?)(\?.*)?$/i.test(url.pathname);
+
+  // Static assets: stale-while-revalidate with content-type validation
   event.respondWith(
     caches.match(req).then((cached) => {
       const networkFetch = fetch(req)
         .then((res) => {
-          if (res && res.ok && res.type === 'basic') {
+          const contentType = res.headers.get('content-type') || '';
+          const isBadHtmlForAsset = isCodeAsset && contentType.includes('text/html');
+          if (res && res.ok && res.type === 'basic' && !isBadHtmlForAsset) {
             const clone = res.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
           }

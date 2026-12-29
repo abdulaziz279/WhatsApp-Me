@@ -132,22 +132,42 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (nextUser) => {
-      if (!nextUser) {
-        inMemoryGoogleToken = null;
-        inMemoryGoogleTokenUid = null;
-        setHasGoogleContactsToken(false);
-        setProfile(null);
-      } else if (inMemoryGoogleTokenUid && inMemoryGoogleTokenUid !== nextUser.uid) {
-        inMemoryGoogleToken = null;
-        inMemoryGoogleTokenUid = null;
-        setHasGoogleContactsToken(false);
-        setProfile(null);
+    let resolved = false;
+    const safetyTimer = window.setTimeout(() => {
+      if (!resolved) {
+        resolved = true;
+        setAuthReady(true);
       }
-      setUser(nextUser);
-      setAuthReady(true);
-    });
-    return unsub;
+    }, 6000);
+    const unsub = onAuthStateChanged(
+      auth,
+      (nextUser) => {
+        resolved = true;
+        window.clearTimeout(safetyTimer);
+        if (!nextUser) {
+          inMemoryGoogleToken = null;
+          inMemoryGoogleTokenUid = null;
+          setHasGoogleContactsToken(false);
+          setProfile(null);
+        } else if (inMemoryGoogleTokenUid && inMemoryGoogleTokenUid !== nextUser.uid) {
+          inMemoryGoogleToken = null;
+          inMemoryGoogleTokenUid = null;
+          setHasGoogleContactsToken(false);
+          setProfile(null);
+        }
+        setUser(nextUser);
+        setAuthReady(true);
+      },
+      () => {
+        resolved = true;
+        window.clearTimeout(safetyTimer);
+        setAuthReady(true);
+      }
+    );
+    return () => {
+      window.clearTimeout(safetyTimer);
+      unsub();
+    };
   }, []);
 
   // Ensure profile + publicUser + emailDirectory + phoneDirectory hash exist and sync presence

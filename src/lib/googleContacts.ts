@@ -134,7 +134,9 @@ export async function fetchAllGoogleAndGmailContacts(
 }
 
 export function buildInviteUrl(inviterUid: string, recipientHint?: string): string {
-  const base = `${window.location.origin}${window.location.pathname}`;
+  const path = window.location.pathname;
+  const cleanPath = path.endsWith('/') || /\.html?$/i.test(path) ? path : `${path}/`;
+  const base = `${window.location.origin}${cleanPath}`;
   const params = new URLSearchParams({ ref: inviterUid });
   if (recipientHint) params.set('to', recipientHint);
   return `${base}#/join?${params.toString()}`;
