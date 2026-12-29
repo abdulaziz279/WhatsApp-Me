@@ -1,0 +1,152 @@
+const CACHE_NAME = 'whatsapp-me-shell-v3';
+
+const SHELL_ASSETS = [
+  './',
+  './index.html',
+  './icon.svg',
+  './manifest.webmanifest',
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) => {
+      return cache.addAll(SHELL_ASSETS).catch(() => undefined);
+    })
+  );
+  self.skipWaiting();
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+    )
+  );
+  self.clients.claim();
+});
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+
+  const url = new URL(req.url);
+  // Bypass Firestore / Auth / Storage / Google APIs so Firebase SDK manages its own persistence
+  if (
+    url.hostname.includes('googleapis.com') ||
+    url.hostname.includes('firebaseio.com') ||
+    url.hostname.includes('firebaseapp.com') ||
+    url.hostname.includes('firebasestorage.app') ||
+    url.hostname.includes('gstatic.com') ||
+    url.hostname.includes('identitytoolkit') ||
+    url.hostname.includes('securetoken')
+  ) {
+    return;
+  }
+
+  // Only cache same-origin requests
+  if (url.origin !== self.location.origin) return;
+
+  // Navigation requests: network first with cached app shell fallback (great for offline + GH Pages)
+  if (req.mode === 'navigate') {
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res && res.ok) {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put('./index.html', clone));
+          }
+          return res;
+        })
+        .catch(() => caches.match('./index.html').then((r) => r || caches.match('./')))
+    );
+    return;
+  }
+
+  // Static assets: stale-while-revalidate
+  event.respondWith(
+    caches.match(req).then((cached) => {
+      const networkFetch = fetch(req)
+        .then((res) => {
+          if (res && res.ok && res.type === 'basic') {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+          }
+          return res;
+        })
+        .catch(() => cached);
+      return cached || networkFetch;
+    })
+  );
+});
+
+self.addEventListener('push', (event) => {
+  let payload = {
+    title: 'WhatsApp Me',
+    body: 'New message received',
+    chatId: '',
+    tag: 'whatsapp-me-msg',
+  };
+  if (event.data) {
+    try {
+      const json = event.data.json();
+      payload = {
+        title: json.title || payload.title,
+        body: json.body || payload.body,
+        chatId: json.chatId || '',
+        tag: json.tag || (json.chatId ? `chat-${json.chatId}` : payload.tag),
+      };
+    } catch {
+      const text = event.data.text();
+      if (text) payload.body = text;
+    }
+  }
+  const targetUrl = payload.chatId ? `./#/chat/${payload.chatId}` : './';
+  event.waitUntil(
+    self.registration.showNotification(payload.title, {
+      body: payload.body,
+      icon: './pwa-192x192.png',
+      badge: './pwa-192x192.png',
+      tag: payload.tag,
+      renotify: true,
+      vibrate: [120, 60, 120],
+      data: { chatId: payload.chatId, url: targetUrl },
+    })
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const data = event.notification.data || {};
+  const chatId = typeof data.chatId === 'string' ? data.chatId : '';
+  const targetHash = chatId ? `#/chat/${chatId}` : '';
+  const targetUrl = new URL(chatId ? `./#/chat/${chatId}` : './', self.registration.scope).href;
+
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if (client.url.startsWith(self.location.origin) && 'focus' in client) {
+          if (chatId) {
+            client.postMessage({ type: 'OPEN_CHAT', chatId });
+          } else if (data.openCalls) {
+            client.postMessage({ type: 'OPEN_CALLS' });
+          }
+          if (targetHash && 'navigate' in client && !client.url.includes(targetHash)) {
+            // Focus first, message handles instant SPA navigation without reload
+            return client.focus();
+          }
+          return client.focus();
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+      return undefined;
+    })
+  );
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});

@@ -1,0 +1,6 @@
+{
+  "name": "ChatFlow",
+  "description": "Real-time messaging, voice notes, audio and video calls, file sharing, status stories, and offline-first sync backed by Firebase.",
+  "requestFramePermissions": ["camera", "microphone", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

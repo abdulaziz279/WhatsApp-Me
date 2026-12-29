@@ -1,0 +1,165 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  html[data-font-size='small'] body {
+    font-size: 14px;
+  }
+  html[data-font-size='medium'] body {
+    font-size: 15px;
+  }
+  html[data-font-size='large'] body {
+    font-size: 17px;
+  }
+  html.high-contrast body {
+    filter: contrast(1.08);
+  }
+  html.reduce-motion *,
+  html.reduce-motion *::before,
+  html.reduce-motion *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-wa-teal: #008069;
+  --color-wa-teal-hover: #006d59;
+  --color-wa-emerald: #00a884;
+  --color-wa-blue-tick: #53bdeb;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: var(--font-sans);
+    overflow: hidden;
+  }
+
+  button:not(:disabled),
+  a[href] {
+    cursor: pointer;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Custom subtle scrollbars matching WhatsApp desktop feel */
+.wa-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.wa-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.wa-scroll::-webkit-scrollbar-thumb {
+  background: rgba(11, 20, 26, 0.2);
+  border-radius: 9999px;
+}
+.dark .wa-scroll::-webkit-scrollbar-thumb {
+  background: rgba(233, 237, 239, 0.16);
+}
+.wa-scroll:hover::-webkit-scrollbar-thumb {
+  background: rgba(11, 20, 26, 0.32);
+}
+.dark .wa-scroll:hover::-webkit-scrollbar-thumb {
+  background: rgba(233, 237, 239, 0.28);
+}
+
+/* Subtle inline SVG doodle wallpaper for light and dark themes (zero external URLs) */
+.chat-doodle-bg {
+  background-color: #efeae2;
+  background-image: url("data:image/svg+xml,%3Csvg width='120' height='120' viewBox='0 0 120 120' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%239b9284' stroke-width='1.1' stroke-opacity='0.14' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 24c0-3.3 2.7-6 6-6h12c3.3 0 6 2.7 6 6v6c0 3.3-2.7 6-6 6h-7l-5 4v-4h-0c-3.3 0-6-2.7-6-6v-6z'/%3E%3Ccircle cx='88' cy='28' r='8'/%3E%3Cpath d='M85 28l2 2 4-4'/%3E%3Cpath d='M22 86l10-10 10 10'/%3E%3Crect x='74' y='74' width='22' height='16' rx='4'/%3E%3Cpath d='M78 82h14'/%3E%3Cpath d='M54 52c2-4 8-4 10 0 2-4 8-4 10 0 0 6-10 11-10 11s-10-5-10-11z'/%3E%3C/g%3E%3C/svg%3E");
+}
+.dark .chat-doodle-bg {
+  background-color: #0b141a;
+  background-image: url("data:image/svg+xml,%3Csvg width='120' height='120' viewBox='0 0 120 120' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%238696a0' stroke-width='1.1' stroke-opacity='0.09' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 24c0-3.3 2.7-6 6-6h12c3.3 0 6 2.7 6 6v6c0 3.3-2.7 6-6 6h-7l-5 4v-4h-0c-3.3 0-6-2.7-6-6v-6z'/%3E%3Ccircle cx='88' cy='28' r='8'/%3E%3Cpath d='M85 28l2 2 4-4'/%3E%3Cpath d='M22 86l10-10 10 10'/%3E%3Crect x='74' y='74' width='22' height='16' rx='4'/%3E%3Cpath d='M78 82h14'/%3E%3Cpath d='M54 52c2-4 8-4 10 0 2-4 8-4 10 0 0 6-10 11-10 11s-10-5-10-11z'/%3E%3C/g%3E%3C/svg%3E");
+}
+
+.chat-wallpaper-teal {
+  background-color: #d7e5e1;
+  background-image: none;
+}
+.dark .chat-wallpaper-teal {
+  background-color: #0f2123;
+  background-image: none;
+}
+
+.chat-wallpaper-slate {
+  background-color: #e4e9ee;
+  background-image: none;
+}
+.dark .chat-wallpaper-slate {
+  background-color: #131a24;
+  background-image: none;
+}
+
+.chat-wallpaper-sand {
+  background-color: #f1e8dc;
+  background-image: none;
+}
+.dark .chat-wallpaper-sand {
+  background-color: #1e1914;
+  background-image: none;
+}
+
+.chat-wallpaper-solid {
+  background-color: #f0f2f5;
+  background-image: none;
+}
+.dark .chat-wallpaper-solid {
+  background-color: #0e161b;
+  background-image: none;
+}
+
+/* Safe area padding for iOS notch / home indicator */
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+/* Smooth reduced motion respect */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@keyframes msg-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-msg-in {
+  animation: msg-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes voice-bar {
+  0%, 100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.animate-voice-bar {
+  animation: voice-bar 900ms ease-in-out infinite;
+}
