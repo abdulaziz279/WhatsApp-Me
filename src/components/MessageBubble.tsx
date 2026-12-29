@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from 'react';
+import React, { memo, useEffect, useRef, useState } from 'react';
 import {
   Check,
   CheckCheck,
@@ -30,6 +30,8 @@ interface MessageBubbleProps {
   currentUid: string;
   otherParticipantCount: number;
   readReceiptsEnabled: boolean;
+  canPin?: boolean;
+  canReply?: boolean;
   onReply: (msg: Message) => void;
   onReact: (msg: Message, emoji: string) => void;
   onStar: (msg: Message) => void;
@@ -68,6 +70,8 @@ function MessageBubbleInner({
   currentUid,
   otherParticipantCount,
   readReceiptsEnabled,
+  canPin = true,
+  canReply = true,
   onReply,
   onReact,
   onStar,
@@ -80,6 +84,8 @@ function MessageBubbleInner({
 }: MessageBubbleProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [localUrl, setLocalUrl] = useState<string | null>(null);
+  const [swipeDx, setSwipeDx] = useState(0);
+  const swipeRef = useRef<{ startX: number; startY: number; active: boolean } | null>(null);
 
   useEffect(() => {
     let revoked = false;
@@ -137,13 +143,60 @@ function MessageBubbleInner({
     setMenuOpen(false);
   };
 
+  const handleSwipeStart = (e: React.PointerEvent) => {
+    if (isDeleted || !canReply || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    swipeRef.current = { startX: e.clientX, startY: e.clientY, active: false };
+  };
+  const handleSwipeMove = (e: React.PointerEvent) => {
+    const s = swipeRef.current;
+    if (!s) return;
+    const dx = e.clientX - s.startX;
+    const dy = e.clientY - s.startY;
+    if (!s.active) {
+      if (Math.abs(dy) > 10) {
+        swipeRef.current = null;
+        setSwipeDx(0);
+        return;
+      }
+      if (dx > 10) s.active = true;
+    }
+    if (s.active) {
+      setSwipeDx(Math.max(0, Math.min(72, dx)));
+    }
+  };
+  const handleSwipeEnd = () => {
+    const s = swipeRef.current;
+    swipeRef.current = null;
+    if (s?.active && swipeDx >= 46 && canReply) {
+      onReply(message);
+    }
+    setSwipeDx(0);
+  };
+
   return (
     <div
       id={`msg-${message.id}`}
-      className={`group animate-msg-in relative my-1 flex ${isOwn ? 'justify-end' : 'justify-start'} px-3 sm:px-6`}
-      onMouseLeave={() => setMenuOpen(false)}
+      className={`group animate-msg-in relative my-1 flex ${isOwn ? 'justify-end' : 'justify-start'} px-3 sm:px-6 touch-pan-y`}
+      onMouseLeave={() => { setMenuOpen(false); if (swipeDx > 0) handleSwipeEnd(); }}
+      onPointerDown={handleSwipeStart}
+      onPointerMove={handleSwipeMove}
+      onPointerUp={handleSwipeEnd}
+      onPointerCancel={handleSwipeEnd}
     >
+      {swipeDx > 10 && (
+        <div
+          className="pointer-events-none absolute top-1/2 left-2 z-10 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full bg-[#008069]/15 text-[#008069] dark:bg-[#00a884]/20 dark:text-[#00a884]"
+          style={{ opacity: Math.min(1, swipeDx / 46) }}
+        >
+          <Reply className="h-4 w-4" />
+        </div>
+      )}
       <div
+        style={
+          swipeDx > 0
+            ? { transform: `translateX(${swipeDx}px)`, transition: 'none' }
+            : { transform: 'translateX(0px)', transition: 'transform 160ms ease-out' }
+        }
         className={`relative max-w-[85%] rounded-lg px-2.5 pt-1.5 pb-1.5 shadow-[0_1px_0.5px_rgba(11,20,26,0.13)] sm:max-w-[68%] ${
           isOwn
             ? 'rounded-tr-none bg-[#d9fdd3] text-[#111b21] dark:bg-[#005c4b] dark:text-[#e9edef]'
@@ -188,9 +241,11 @@ function MessageBubbleInner({
                 </button>
               ))}
             </div>
-            <button type="button" onClick={() => { onReply(message); setMenuOpen(false); }} className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs hover:bg-black/5 dark:hover:bg-white/10">
-              <Reply className="h-3.5 w-3.5" /> Reply
-            </button>
+            {canReply && (
+              <button type="button" onClick={() => { onReply(message); setMenuOpen(false); }} className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs hover:bg-black/5 dark:hover:bg-white/10">
+                <Reply className="h-3.5 w-3.5" /> Reply
+              </button>
+            )}
             {message.text && (
               <button type="button" onClick={handleCopy} className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs hover:bg-black/5 dark:hover:bg-white/10">
                 <Copy className="h-3.5 w-3.5" /> Copy text
@@ -199,9 +254,11 @@ function MessageBubbleInner({
             <button type="button" onClick={() => { onStar(message); setMenuOpen(false); }} className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs hover:bg-black/5 dark:hover:bg-white/10">
               <Star className="h-3.5 w-3.5" /> {isStarred ? 'Unstar' : 'Star message'}
             </button>
-            <button type="button" onClick={() => { onPin(message); setMenuOpen(false); }} className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs hover:bg-black/5 dark:hover:bg-white/10">
-              <Pin className="h-3.5 w-3.5" /> Pin message
-            </button>
+            {canPin && (
+              <button type="button" onClick={() => { onPin(message); setMenuOpen(false); }} className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs hover:bg-black/5 dark:hover:bg-white/10">
+                <Pin className="h-3.5 w-3.5" /> Pin message
+              </button>
+            )}
             <button type="button" onClick={() => { onForward(message); setMenuOpen(false); }} className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs hover:bg-black/5 dark:hover:bg-white/10">
               <Forward className="h-3.5 w-3.5" /> Forward
             </button>

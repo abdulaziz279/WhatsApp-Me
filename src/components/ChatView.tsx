@@ -6,6 +6,7 @@ import {
   FileText,
   Image as ImageIcon,
   Info,
+  Lock,
   MapPin,
   Mic,
   Paperclip,
@@ -15,11 +16,13 @@ import {
   Send,
   Smile,
   User as UserIcon,
+  Users,
   Video,
   X,
 } from 'lucide-react';
 import { Avatar } from './Avatar';
 import { MessageBubble } from './MessageBubble';
+import type { ProfilePreviewTarget } from './ProfilePreviewModal';
 import { VoiceRecorder } from './VoiceRecorder';
 import { getChatDisplayInfo } from './ChatListSidebar';
 import { formatDateDivider, formatLastSeen, tsToDate } from '../lib/mediaUtils';
@@ -58,6 +61,9 @@ interface ChatViewProps {
   onDeleteForMe: (msg: Message) => void;
   onDeleteForEveryone: (msg: Message) => void;
   onOpenMedia: (src: string, type: 'image' | 'video', caption?: string, fileName?: string) => void;
+  onToggleAdminOnlySend?: (onlyAdmins: boolean) => void;
+  customWallpaperUrl?: string | null;
+  onPreviewProfile?: (target: ProfilePreviewTarget) => void;
 }
 
 export function ChatView({
@@ -87,6 +93,9 @@ export function ChatView({
   onDeleteForMe,
   onDeleteForEveryone,
   onOpenMedia,
+  onToggleAdminOnlySend,
+  customWallpaperUrl,
+  onPreviewProfile,
 }: ChatViewProps) {
   const [text, setText] = useState('');
   const [replyTo, setReplyTo] = useState<Message | null>(null);
@@ -110,6 +119,11 @@ export function ChatView({
 
   const info = useMemo(() => getChatDisplayInfo(chat, currentUid, publicUsers), [chat, currentUid, publicUsers]);
   const otherParticipantCount = chat.participantIds.filter((id) => id !== currentUid).length;
+  const isGroup = chat.type === 'group';
+  const isGroupAdmin = isGroup && (chat.createdBy === currentUid || chat.adminIds.includes(currentUid));
+  const onlyAdminsSend = isGroup && !!chat.onlyAdminsSendMessages;
+  const canSendMessages = !onlyAdminsSend || isGroupAdmin;
+  const canPinMessages = !isGroup || isGroupAdmin;
 
   const wallpaperClass = useMemo(() => {
     const found = WALLPAPERS.find((w) => w.id === chat.wallpaper);
@@ -203,6 +217,7 @@ export function ChatView({
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragging(false);
+    if (!canSendMessages) return;
     const files = Array.from(e.dataTransfer.files || []);
     files.forEach((f) => onSendFile(f));
   };
@@ -237,7 +252,7 @@ export function ChatView({
       className="relative flex h-full min-w-0 flex-1 flex-col bg-[#efeae2] dark:bg-[#0b141a]"
       onDragOver={(e) => {
         e.preventDefault();
-        setIsDragging(true);
+        if (canSendMessages) setIsDragging(true);
       }}
       onDragLeave={() => setIsDragging(false)}
       onDrop={handleDrop}
@@ -254,20 +269,36 @@ export function ChatView({
             <ArrowLeft className="h-5 w-5" />
           </button>
 
-          <button
-            type="button"
-            onClick={onOpenInfo}
-            className="flex min-w-0 flex-1 items-center gap-3 rounded-lg py-1 text-left transition-colors hover:bg-black/[0.03] dark:hover:bg-white/[0.03]"
-          >
-            <Avatar
-              src={info.photoURL}
-              name={info.title}
-              size="sm"
-              isOnline={info.isOnline && !info.isSelf}
-              isGroup={chat.type === 'group'}
-              hasDisappearing={chat.disappearingSeconds > 0}
-            />
-            <div className="min-w-0">
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            <button
+              type="button"
+              onClick={() =>
+                onPreviewProfile?.({
+                  name: info.title,
+                  photoURL: info.photoURL,
+                  subtitle:
+                    chat.type === 'group'
+                      ? `${chat.participantIds.length} member${chat.participantIds.length === 1 ? '' : 's'}`
+                      : info.otherUser?.about || undefined,
+                })
+              }
+              aria-label={`View ${info.title}'s profile photo`}
+              className="shrink-0 rounded-full focus-visible:outline-2 focus-visible:outline-[#008069]"
+            >
+              <Avatar
+                src={info.photoURL}
+                name={info.title}
+                size="sm"
+                isOnline={info.isOnline && !info.isSelf}
+                isGroup={chat.type === 'group'}
+                hasDisappearing={chat.disappearingSeconds > 0}
+              />
+            </button>
+            <button
+              type="button"
+              onClick={onOpenInfo}
+              className="min-w-0 flex-1 rounded-lg py-1 text-left transition-colors hover:bg-black/[0.03] dark:hover:bg-white/[0.03]"
+            >
               <div className="truncate text-[15px] font-semibold text-[#111b21] dark:text-[#e9edef]">
                 {info.title}
               </div>
@@ -276,8 +307,8 @@ export function ChatView({
                   {subtitle}
                 </div>
               )}
-            </div>
-          </button>
+            </button>
+          </div>
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
@@ -361,14 +392,16 @@ export function ChatView({
             <Pin className="h-3.5 w-3.5 shrink-0 text-[#008069] dark:text-[#00a884]" />
             <span className="truncate text-[#111b21] dark:text-[#e9edef]">{chat.pinnedMessageText}</span>
           </button>
-          <button
-            type="button"
-            onClick={onUnpin}
-            aria-label="Unpin message"
-            className="text-[#667781] hover:text-[#111b21] dark:text-[#8696a0] dark:hover:text-white"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          {canPinMessages && (
+            <button
+              type="button"
+              onClick={onUnpin}
+              aria-label="Unpin message"
+              className="text-[#667781] hover:text-[#111b21] dark:text-[#8696a0] dark:hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
       )}
 
@@ -376,7 +409,16 @@ export function ChatView({
       <div
         ref={scrollRef}
         onScroll={handleScroll}
-        className={`wa-scroll relative flex-1 overflow-y-auto py-4 ${wallpaperClass}`}
+        style={
+          customWallpaperUrl
+            ? {
+                backgroundImage: `linear-gradient(rgba(11,20,26,0.18), rgba(11,20,26,0.18)), url("${customWallpaperUrl}")`,
+                backgroundSize: 'cover',
+                backgroundPosition: 'center',
+              }
+            : undefined
+        }
+        className={`wa-scroll relative flex-1 overflow-y-auto py-4 ${customWallpaperUrl ? '' : wallpaperClass}`}
       >
         {chat.disappearingSeconds > 0 && (
           <div className="mb-3 flex justify-center px-4">
@@ -412,6 +454,8 @@ export function ChatView({
                 currentUid={currentUid}
                 otherParticipantCount={otherParticipantCount}
                 readReceiptsEnabled={readReceiptsEnabled}
+                canPin={canPinMessages}
+                canReply={canSendMessages}
                 onReply={(m) => { setEditingMsg(null); setReplyTo(m); }}
                 onReact={onReact}
                 onStar={onStar}
@@ -550,70 +594,102 @@ export function ChatView({
         }}
       />
 
-      {/* Composer Footer */}
-      <footer className="pb-safe flex shrink-0 items-end gap-2 bg-[#f0f2f5] px-2.5 py-2 sm:px-3 dark:bg-[#202c33]">
-        {recording ? (
-          <VoiceRecorder
-            onSend={(blob, dur, mime) => {
-              setRecording(false);
-              onSendVoice(blob, dur, mime);
-            }}
-            onCancel={() => setRecording(false)}
-            onRecordingState={(active) => onTypingChange(active ? 'recording' : 'idle')}
-          />
-        ) : (
-          <>
-            <button
-              type="button"
-              onClick={() => { setShowEmoji((v) => !v); setShowAttach(false); }}
-              aria-label="Emoji"
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[#54656f] hover:bg-black/5 dark:text-[#aebac1] dark:hover:bg-white/10"
-            >
-              <Smile className="h-5 w-5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => { setShowAttach((v) => !v); setShowEmoji(false); }}
-              aria-label="Attach file"
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[#54656f] hover:bg-black/5 dark:text-[#aebac1] dark:hover:bg-white/10"
-            >
-              <Paperclip className="h-5 w-5" />
-            </button>
-
-            <div className="flex min-h-[44px] flex-1 items-center rounded-xl bg-white px-3.5 py-1.5 dark:bg-[#2a3942]">
-              <textarea
-                rows={1}
-                value={text}
-                onChange={(e) => handleTextChange(e.target.value)}
-                onKeyDown={handleKeyDown}
-                placeholder="Type a message"
-                className="max-h-28 w-full resize-none bg-transparent text-[15px] text-[#111b21] placeholder:text-[#667781] focus:outline-none dark:text-[#e9edef] dark:placeholder:text-[#8696a0]"
-              />
-            </div>
-
-            {text.trim() ? (
-              <button
-                type="button"
-                onClick={handleSubmit}
-                aria-label="Send message"
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#008069] text-white transition-colors hover:bg-[#006d59] dark:bg-[#00a884] dark:text-[#111b21]"
-              >
-                <Send className="h-5 w-5" />
-              </button>
+      {/* In-chat Group Admin Messaging Toggle */}
+      {isGroup && isGroupAdmin && onToggleAdminOnlySend && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-black/8 bg-[#e7fce3]/80 px-3.5 py-2 text-xs dark:border-white/10 dark:bg-[#0a332c]/80">
+          <div className="flex min-w-0 items-center gap-2 text-[#111b21] dark:text-[#e9edef]">
+            {onlyAdminsSend ? (
+              <Lock className="h-3.5 w-3.5 shrink-0 text-[#008069] dark:text-[#00a884]" />
             ) : (
+              <Users className="h-3.5 w-3.5 shrink-0 text-[#008069] dark:text-[#00a884]" />
+            )}
+            <span className="truncate font-medium">
+              {onlyAdminsSend ? 'Only admins can send messages' : 'All members can send messages'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onToggleAdminOnlySend(!onlyAdminsSend)}
+            className="shrink-0 rounded-full border border-[#008069]/30 bg-white px-3 py-1 text-[11px] font-semibold text-[#008069] transition-colors hover:bg-[#008069] hover:text-white dark:border-[#00a884]/40 dark:bg-[#202c33] dark:text-[#00a884] dark:hover:bg-[#00a884] dark:hover:text-[#111b21]"
+          >
+            {onlyAdminsSend ? 'Allow all members' : 'Only admins'}
+          </button>
+        </div>
+      )}
+
+      {/* Composer Footer */}
+      {!canSendMessages ? (
+        <footer className="pb-safe flex min-h-[56px] shrink-0 items-center justify-center gap-2 border-t border-black/8 bg-[#f0f2f5] px-4 py-3 text-center text-xs font-medium text-[#54656f] dark:border-white/10 dark:bg-[#202c33] dark:text-[#aebac1]">
+          <Lock className="h-3.5 w-3.5 shrink-0 text-[#008069] dark:text-[#00a884]" />
+          <span>
+            Only <span className="font-semibold text-[#008069] dark:text-[#00a884]">admins</span> can send messages
+          </span>
+        </footer>
+      ) : (
+        <footer className="pb-safe flex shrink-0 items-end gap-2 bg-[#f0f2f5] px-2.5 py-2 sm:px-3 dark:bg-[#202c33]">
+          {recording ? (
+            <VoiceRecorder
+              onSend={(blob, dur, mime) => {
+                setRecording(false);
+                onSendVoice(blob, dur, mime);
+              }}
+              onCancel={() => setRecording(false)}
+              onRecordingState={(active) => onTypingChange(active ? 'recording' : 'idle')}
+            />
+          ) : (
+            <>
               <button
                 type="button"
-                onClick={() => { setShowEmoji(false); setShowAttach(false); setRecording(true); }}
-                aria-label="Record voice note"
-                title="Record voice note"
+                onClick={() => { setShowEmoji((v) => !v); setShowAttach(false); }}
+                aria-label="Emoji"
                 className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[#54656f] hover:bg-black/5 dark:text-[#aebac1] dark:hover:bg-white/10"
               >
-                <Mic className="h-5 w-5" />
+                <Smile className="h-5 w-5" />
               </button>
-            )}
-          </>
-        )}
-      </footer>
+              <button
+                type="button"
+                onClick={() => { setShowAttach((v) => !v); setShowEmoji(false); }}
+                aria-label="Attach file"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[#54656f] hover:bg-black/5 dark:text-[#aebac1] dark:hover:bg-white/10"
+              >
+                <Paperclip className="h-5 w-5" />
+              </button>
+
+              <div className="flex min-h-[44px] flex-1 items-center rounded-xl bg-white px-3.5 py-1.5 dark:bg-[#2a3942]">
+                <textarea
+                  rows={1}
+                  value={text}
+                  onChange={(e) => handleTextChange(e.target.value)}
+                  onKeyDown={handleKeyDown}
+                  placeholder="Type a message"
+                  className="max-h-28 w-full resize-none bg-transparent text-[15px] text-[#111b21] placeholder:text-[#667781] focus:outline-none dark:text-[#e9edef] dark:placeholder:text-[#8696a0]"
+                />
+              </div>
+
+              {text.trim() ? (
+                <button
+                  type="button"
+                  onClick={handleSubmit}
+                  aria-label="Send message"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#008069] text-white transition-colors hover:bg-[#006d59] dark:bg-[#00a884] dark:text-[#111b21]"
+                >
+                  <Send className="h-5 w-5" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => { setShowEmoji(false); setShowAttach(false); setRecording(true); }}
+                  aria-label="Record voice note"
+                  title="Record voice note"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[#54656f] hover:bg-black/5 dark:text-[#aebac1] dark:hover:bg-white/10"
+                >
+                  <Mic className="h-5 w-5" />
+                </button>
+              )}
+            </>
+          )}
+        </footer>
+      )}
 
       {/* Drag & drop overlay */}
       {isDragging && (

@@ -5,6 +5,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   onSnapshot,
@@ -24,6 +25,7 @@ import {
   Settings,
   Star,
   Sun,
+  Users,
 } from 'lucide-react';
 import { AppLockScreen } from './AppLockScreen';
 import { Avatar } from './Avatar';
@@ -35,6 +37,7 @@ import { ForwardModal } from './ForwardModal';
 import { InfoDrawer } from './InfoDrawer';
 import { MediaLightbox } from './MediaLightbox';
 import { NewChatModal } from './NewChatModal';
+import { ProfilePreviewModal, type ProfilePreviewTarget } from './ProfilePreviewModal';
 import { SettingsView } from './SettingsView';
 import { StarredView } from './StarredView';
 import { StatusView } from './StatusView';
@@ -57,7 +60,9 @@ import {
 import {
   generateId,
   getDirectChatId,
+  playCallTone,
   playNotificationSound,
+  startOutgoingRingtone,
   startRingtone,
   tsToDate,
   uploadMediaWithFallback,
@@ -75,6 +80,7 @@ import {
   type CallSession,
   type Chat,
   type DisappearingOption,
+  type GroupInvite,
   type Message,
   type MessageType,
   type PublicUser,
@@ -125,11 +131,17 @@ export function ChatApp() {
   const lastHiddenAtRef = useRef<number>(0);
 
   const [showNewChat, setShowNewChat] = useState(false);
+  const [newChatInitialMode, setNewChatInitialMode] = useState<'direct' | 'device' | 'group' | 'broadcast'>('direct');
   const [showInfoDrawer, setShowInfoDrawer] = useState(false);
+  const [previewProfile, setPreviewProfile] = useState<ProfilePreviewTarget | null>(null);
+  const [customWallpaperUrl, setCustomWallpaperUrl] = useState<string | null>(null);
   const [forwardingMsg, setForwardingMsg] = useState<Message | null>(null);
   const [lightbox, setLightbox] = useState<{ src: string; type: 'image' | 'video'; caption?: string; fileName?: string } | null>(null);
   const [uploadingPct, setUploadingPct] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [pendingInvite, setPendingInvite] = useState<GroupInvite | null>(null);
+  const [joiningInvite, setJoiningInvite] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
 
   // Enforce App Lock auto-lock timing when returning from background
   useEffect(() => {
@@ -175,6 +187,11 @@ export function ChatApp() {
   const callControllerRef = useRef<ActiveCallController | null>(null);
   const callDurationTimerRef = useRef<number | null>(null);
   const stopRingtoneRef = useRef<(() => void) | null>(null);
+  const stopOutgoingRingtoneRef = useRef<(() => void) | null>(null);
+  const activeCallIdRef = useRef<string | null>(null);
+  const connectedTonePlayedForRef = useRef<string | null>(null);
+  const hangupTonePlayedForRef = useRef<string | null>(null);
+  const teardownCallRef = useRef<(playHangupTone?: boolean) => void>(() => undefined);
   const callDurationRef = useRef(0);
   const prevMsgCountRef = useRef(0);
   const flushingRef = useRef(false);
@@ -191,6 +208,38 @@ export function ChatApp() {
   useEffect(() => {
     selectedChatIdRef.current = selectedChatId;
   }, [selectedChatId]);
+
+  useEffect(() => {
+    activeCallIdRef.current = activeCall?.id || incomingCall?.id || callControllerRef.current?.callId || null;
+  }, [activeCall?.id, incomingCall?.id]);
+
+  // Load per-chat custom background image from IndexedDB
+  useEffect(() => {
+    let active = true;
+    let createdUrl: string | null = null;
+    if (!selectedChatId) {
+      setCustomWallpaperUrl(null);
+      return;
+    }
+    const key = `wallpaper_${currentUid}_${selectedChatId}`;
+    void getLocalBlob(key)
+      .then((blob) => {
+        if (!active) return;
+        if (blob) {
+          createdUrl = URL.createObjectURL(blob);
+          setCustomWallpaperUrl(createdUrl);
+        } else {
+          setCustomWallpaperUrl(null);
+        }
+      })
+      .catch(() => {
+        if (active) setCustomWallpaperUrl(null);
+      });
+    return () => {
+      active = false;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [currentUid, selectedChatId]);
 
   useEffect(() => {
     mutedChatsRef.current = new Set(profile?.mutedChats || []);
@@ -304,14 +353,48 @@ export function ChatApp() {
         setTab('calls');
       }
     };
+    const handleInviteHash = async (hash: string) => {
+      const invMatch = hash.match(/^#\/join-group\/([a-zA-Z0-9_-]+)/);
+      if (!invMatch || !invMatch[1]) return;
+      const code = invMatch[1];
+      setInviteError(null);
+      try {
+        const snap = await getDoc(doc(db, 'groupInvites', code));
+        if (!snap.exists()) {
+          setPendingInvite(null);
+          setInviteError('This group invite link is invalid or has been reset by an admin.');
+          return;
+        }
+        const invite = snap.data() as GroupInvite;
+        const alreadyIn = chatsRef.current.some((c) => c.id === invite.chatId);
+        if (alreadyIn) {
+          window.location.hash = `#/chat/${invite.chatId}`;
+          setTab('chats');
+          setSelectedChatId(invite.chatId);
+          setPendingInvite(null);
+          return;
+        }
+        setPendingInvite(invite);
+      } catch {
+        setPendingInvite(null);
+        setInviteError('Could not load group invite details. Check your connection and try again.');
+      }
+    };
     const onHashChange = () => {
       const m = window.location.hash.match(/^#\/chat\/([a-zA-Z0-9_-]+)/);
       if (m && m[1]) {
         setTab('chats');
         setSelectedChatId(m[1]);
         setShowInfoDrawer(false);
+        return;
+      }
+      if (window.location.hash.startsWith('#/join-group/')) {
+        void handleInviteHash(window.location.hash);
       }
     };
+    if (window.location.hash.startsWith('#/join-group/')) {
+      void handleInviteHash(window.location.hash);
+    }
     navigator.serviceWorker?.addEventListener('message', onSwMessage);
     window.addEventListener('hashchange', onHashChange);
     return () => {
@@ -413,6 +496,16 @@ export function ChatApp() {
           .sort((a, b) => (tsToDate(b.createdAt)?.getTime() || 0) - (tsToDate(a.createdAt)?.getTime() || 0));
         setCalls(list);
 
+        // Immediately sync remote hang-up / decline / miss for active or ringing calls
+        const currentCallId = activeCallIdRef.current;
+        if (currentCallId) {
+          const currentDoc = list.find((c) => c.id === currentCallId);
+          if (currentDoc && ['declined', 'ended', 'missed'].includes(currentDoc.status)) {
+            teardownCallRef.current(true);
+            return;
+          }
+        }
+
         // Detect incoming ringing call
         const ringing = list.find(
           (c) => c.receiverId === currentUid && c.status === 'ringing' && !callControllerRef.current
@@ -456,6 +549,19 @@ export function ChatApp() {
       };
     }
   }, [callMode, incomingCall, profile?.soundEnabled]);
+
+  // Ringback tone lifecycle for outgoing call
+  useEffect(() => {
+    if (callMode === 'outgoing') {
+      if (profile?.soundEnabled !== false) {
+        stopOutgoingRingtoneRef.current = startOutgoingRingtone();
+      }
+      return () => {
+        stopOutgoingRingtoneRef.current?.();
+        stopOutgoingRingtoneRef.current = null;
+      };
+    }
+  }, [callMode, profile?.soundEnabled]);
 
   // Track active call duration
   useEffect(() => {
@@ -923,41 +1029,294 @@ export function ChatApp() {
     [chats, currentUid, prefs.defaultDisappearingSeconds, prefs.defaultWallpaper]
   );
 
+  const postSystemMessage = useCallback(
+    async (chatId: string, text: string) => {
+      const msgId = generateId('sys');
+      const cleanText = text.slice(0, 300);
+      try {
+        await setDoc(doc(db, 'chats', chatId, 'messages', msgId), {
+          id: msgId,
+          chatId,
+          senderId: currentUid,
+          senderName: currentName.slice(0, 80),
+          type: 'system',
+          text: cleanText,
+          readBy: [currentUid],
+          deliveredTo: [currentUid],
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        await updateDoc(doc(db, 'chats', chatId), {
+          lastMessageText: cleanText,
+          lastMessageType: 'system',
+          lastMessageSenderId: currentUid,
+          lastMessageTime: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Non-fatal if offline or chat deleted
+      }
+    },
+    [currentUid, currentName]
+  );
+
   const handleCreateGroup = useCallback(
-    async (name: string, description: string, memberIds: string[]) => {
+    async (name: string, description: string, memberIds: string[], photoURL = '') => {
       const chatId = generateId('grp');
+      const inviteCode = generateId('inv');
       const participants = Array.from(new Set([currentUid, ...memberIds])).slice(0, 50);
+      const cleanName = name.slice(0, 80);
+      const cleanDesc = description.slice(0, 300);
+      const cleanPhoto = photoURL.slice(0, LIMITS.PHOTO_URL_MAX);
       try {
         await setDoc(doc(db, 'chats', chatId), {
           id: chatId,
           type: 'group',
-          name: name.slice(0, 80),
-          description: description.slice(0, 300),
-          photoURL: '',
+          name: cleanName,
+          description: cleanDesc,
+          photoURL: cleanPhoto,
           participantIds: participants,
           adminIds: [currentUid],
           createdBy: currentUid,
-          lastMessageText: `${currentName} created group "${name}"`,
+          lastMessageText: `${currentName} created group "${cleanName}"`,
           lastMessageType: 'system',
           lastMessageSenderId: currentUid,
           lastMessageTime: serverTimestamp(),
           disappearingSeconds: prefs.defaultDisappearingSeconds,
           wallpaper: prefs.defaultWallpaper || 'doodle',
+          inviteCode,
+          onlyAdminsEditInfo: true,
+          onlyAdminsSendMessages: true,
+          onlyAdminsAddMembers: true,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        await setDoc(doc(db, 'groupInvites', inviteCode), {
+          code: inviteCode,
+          chatId,
+          groupName: cleanName,
+          groupPhoto: cleanPhoto,
+          groupDescription: cleanDesc,
+          memberCount: participants.length,
+          createdBy: currentUid,
+          createdAt: serverTimestamp(),
+        }).catch(() => undefined);
+        void postSystemMessage(chatId, `${currentName} created group "${cleanName}"`);
         setSelectedChatId(chatId);
         setTab('chats');
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `chats/${chatId}`);
       }
     },
-    [currentUid, currentName, prefs.defaultDisappearingSeconds, prefs.defaultWallpaper]
+    [currentUid, currentName, prefs.defaultDisappearingSeconds, prefs.defaultWallpaper, postSystemMessage]
   );
+
+  const isGroupAdminOrCreator = useCallback(
+    (chat: Chat | null | undefined) => {
+      if (!chat || chat.type !== 'group') return true;
+      return chat.createdBy === currentUid || chat.adminIds.includes(currentUid);
+    },
+    [currentUid]
+  );
+
+  const handleUpdateGroupInfo = useCallback(
+    async (patch: { name?: string; description?: string; photoURL?: string }) => {
+      if (!selectedChat || selectedChat.type !== 'group') return;
+      if (!isGroupAdminOrCreator(selectedChat)) {
+        showToast('Only the group admin or creator can edit this group.');
+        return;
+      }
+      const update: Record<string, unknown> = { updatedAt: serverTimestamp() };
+      const notes: string[] = [];
+      if (patch.name !== undefined) {
+        const cleanName = patch.name.trim().slice(0, 80);
+        if (!cleanName) return;
+        update.name = cleanName;
+        if (cleanName !== selectedChat.name) {
+          notes.push(`${currentName} changed the group name to "${cleanName}"`);
+        }
+      }
+      if (patch.description !== undefined) {
+        const cleanDesc = patch.description.trim().slice(0, 300);
+        update.description = cleanDesc;
+        if (cleanDesc !== (selectedChat.description || '')) {
+          notes.push(
+            cleanDesc
+              ? `${currentName} updated the group description`
+              : `${currentName} removed the group description`
+          );
+        }
+      }
+      if (patch.photoURL !== undefined) {
+        const cleanPhoto = patch.photoURL.slice(0, LIMITS.PHOTO_URL_MAX);
+        update.photoURL = cleanPhoto;
+        notes.push(
+          cleanPhoto ? `${currentName} updated the group icon` : `${currentName} removed the group icon`
+        );
+      }
+      try {
+        await updateDoc(doc(db, 'chats', selectedChat.id), update);
+        for (const n of notes) {
+          void postSystemMessage(selectedChat.id, n);
+        }
+        showToast('Group info updated');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `chats/${selectedChat.id}`);
+      }
+    },
+    [selectedChat, currentName, isGroupAdminOrCreator, postSystemMessage, showToast]
+  );
+
+  const handleUpdateGroupPermissions = useCallback(
+    async (patch: {
+      onlyAdminsEditInfo?: boolean;
+      onlyAdminsSendMessages?: boolean;
+      onlyAdminsAddMembers?: boolean;
+    }) => {
+      if (!selectedChat || selectedChat.type !== 'group') return;
+      if (!isGroupAdminOrCreator(selectedChat)) {
+        showToast('Only the group admin or creator can change group settings.');
+        return;
+      }
+      try {
+        await updateDoc(doc(db, 'chats', selectedChat.id), {
+          onlyAdminsEditInfo: true,
+          onlyAdminsAddMembers: true,
+          ...(patch.onlyAdminsSendMessages !== undefined
+            ? { onlyAdminsSendMessages: patch.onlyAdminsSendMessages }
+            : {}),
+          updatedAt: serverTimestamp(),
+        });
+        if (
+          patch.onlyAdminsSendMessages !== undefined &&
+          patch.onlyAdminsSendMessages !== !!selectedChat.onlyAdminsSendMessages
+        ) {
+          const msg = patch.onlyAdminsSendMessages
+            ? `${currentName} changed this group so only admins can send messages`
+            : `${currentName} changed this group so all members can send messages`;
+          void postSystemMessage(selectedChat.id, msg);
+          showToast(
+            patch.onlyAdminsSendMessages
+              ? 'Only admins can send messages'
+              : 'All members can send messages'
+          );
+        } else {
+          showToast('Group permissions updated');
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `chats/${selectedChat.id}`);
+      }
+    },
+    [selectedChat, currentName, isGroupAdminOrCreator, postSystemMessage, showToast]
+  );
+
+  const handleGenerateGroupInvite = useCallback(
+    async (reset = false): Promise<string | null> => {
+      if (!selectedChat || selectedChat.type !== 'group') return null;
+      if (!isGroupAdminOrCreator(selectedChat)) {
+        showToast('Only the group admin or creator can manage invite links.');
+        return null;
+      }
+      const oldCode = selectedChat.inviteCode || '';
+      if (!reset && oldCode && oldCode.length >= 8) {
+        try {
+          const existingSnap = await getDoc(doc(db, 'groupInvites', oldCode));
+          if (existingSnap.exists()) return oldCode;
+        } catch {
+          // fall through to create a new invite code
+        }
+      }
+      const newCode = generateId('inv');
+      try {
+        await setDoc(doc(db, 'groupInvites', newCode), {
+          code: newCode,
+          chatId: selectedChat.id,
+          groupName: (selectedChat.name || 'Group').slice(0, 80),
+          groupPhoto: (selectedChat.photoURL || '').slice(0, LIMITS.PHOTO_URL_MAX),
+          groupDescription: (selectedChat.description || '').slice(0, 300),
+          memberCount: Math.min(50, Math.max(1, selectedChat.participantIds.length)),
+          createdBy: currentUid,
+          createdAt: serverTimestamp(),
+        });
+        await updateDoc(doc(db, 'chats', selectedChat.id), {
+          inviteCode: newCode,
+          updatedAt: serverTimestamp(),
+        });
+        if (reset && oldCode && oldCode !== newCode) {
+          await deleteDoc(doc(db, 'groupInvites', oldCode)).catch(() => undefined);
+          void postSystemMessage(selectedChat.id, `${currentName} reset this group's invite link`);
+          showToast('Invite link reset');
+        }
+        return newCode;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `groupInvites/${newCode}`);
+        return null;
+      }
+    },
+    [selectedChat, currentUid, currentName, isGroupAdminOrCreator, postSystemMessage, showToast]
+  );
+
+  const handleExitGroup = useCallback(async () => {
+    if (!selectedChat || selectedChat.type !== 'group') return;
+    const remaining = selectedChat.participantIds.filter((id) => id !== currentUid);
+    try {
+      if (remaining.length === 0) {
+        if (selectedChat.inviteCode) {
+          await deleteDoc(doc(db, 'groupInvites', selectedChat.inviteCode)).catch(() => undefined);
+        }
+        await deleteDoc(doc(db, 'chats', selectedChat.id));
+      } else {
+        const currentAdmins = selectedChat.adminIds.filter((id) => id !== currentUid && remaining.includes(id));
+        const nextAdmins = currentAdmins.length > 0 ? currentAdmins : [remaining[0]];
+        await postSystemMessage(selectedChat.id, `${currentName} left`);
+        await updateDoc(doc(db, 'chats', selectedChat.id), {
+          participantIds: remaining,
+          adminIds: nextAdmins,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      setSelectedChatId(null);
+      setShowInfoDrawer(false);
+      showToast('You left the group');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `chats/${selectedChat.id}`);
+    }
+  }, [selectedChat, currentUid, currentName, postSystemMessage, showToast]);
+
+  const handleJoinPendingInvite = useCallback(async () => {
+    if (!pendingInvite || joiningInvite) return;
+    setJoiningInvite(true);
+    try {
+      await updateDoc(doc(db, 'chats', pendingInvite.chatId), {
+        participantIds: arrayUnion(currentUid),
+        updatedAt: serverTimestamp(),
+      });
+      await postSystemMessage(
+        pendingInvite.chatId,
+        `${currentName} joined using this group's invite link`
+      );
+      const joinedChatId = pendingInvite.chatId;
+      setPendingInvite(null);
+      setInviteError(null);
+      setTab('chats');
+      setSelectedChatId(joinedChatId);
+      window.location.hash = `#/chat/${joinedChatId}`;
+      showToast(`Joined "${pendingInvite.groupName}"`);
+    } catch {
+      setInviteError('Unable to join this group. The invite link may have been reset or the group may be full.');
+      setPendingInvite(null);
+    } finally {
+      setJoiningInvite(false);
+    }
+  }, [pendingInvite, joiningInvite, currentUid, currentName, postSystemMessage, showToast]);
 
   const handleSendText = useCallback(
     async (text: string, replyTo?: Message | null) => {
       if (!selectedChat) return;
+      if (selectedChat.type === 'group' && selectedChat.onlyAdminsSendMessages && !isGroupAdminOrCreator(selectedChat)) {
+        showToast('Only admins can send messages in this group.');
+        return;
+      }
       const msg: Omit<Message, 'createdAt' | 'updatedAt' | 'expiresAt'> = {
         id: generateId('msg'),
         chatId: selectedChat.id,
@@ -973,12 +1332,16 @@ export function ChatApp() {
       };
       await dispatchMessage(selectedChat, msg);
     },
-    [selectedChat, currentUid, currentName, dispatchMessage]
+    [selectedChat, currentUid, currentName, dispatchMessage, isGroupAdminOrCreator, showToast]
   );
 
   const handleSendFile = useCallback(
     async (file: File, caption = '') => {
       if (!selectedChat) return;
+      if (selectedChat.type === 'group' && selectedChat.onlyAdminsSendMessages && !isGroupAdminOrCreator(selectedChat)) {
+        showToast('Only admins can send messages in this group.');
+        return;
+      }
       if (file.size > LIMITS.STORAGE_MAX_BYTES) {
         showToast('File exceeds 15 MB limit.');
         return;
@@ -1032,12 +1395,16 @@ export function ChatApp() {
       };
       await dispatchMessage(selectedChat, msg, localBlobId);
     },
-    [selectedChat, currentUid, currentName, dispatchMessage, showToast]
+    [selectedChat, currentUid, currentName, dispatchMessage, isGroupAdminOrCreator, showToast]
   );
 
   const handleSendVoice = useCallback(
     async (blob: Blob, durationSec: number, mime: string) => {
       if (!selectedChat) return;
+      if (selectedChat.type === 'group' && selectedChat.onlyAdminsSendMessages && !isGroupAdminOrCreator(selectedChat)) {
+        showToast('Only admins can send messages in this group.');
+        return;
+      }
       const msgId = generateId('msg');
       const localBlobId = `blob_${msgId}`;
       const ext = mime.includes('mp4') ? 'm4a' : 'webm';
@@ -1074,11 +1441,15 @@ export function ChatApp() {
       };
       await dispatchMessage(selectedChat, msg, localBlobId);
     },
-    [selectedChat, currentUid, currentName, dispatchMessage]
+    [selectedChat, currentUid, currentName, dispatchMessage, isGroupAdminOrCreator, showToast]
   );
 
   const handleSendLocation = useCallback(() => {
     if (!selectedChat) return;
+    if (selectedChat.type === 'group' && selectedChat.onlyAdminsSendMessages && !isGroupAdminOrCreator(selectedChat)) {
+      showToast('Only admins can send messages in this group.');
+      return;
+    }
     if (!navigator.geolocation) {
       showToast('Location is unavailable in this browser.');
       return;
@@ -1102,11 +1473,15 @@ export function ChatApp() {
       },
       () => showToast('Location permission denied.')
     );
-  }, [selectedChat, currentUid, currentName, dispatchMessage, showToast]);
+  }, [selectedChat, currentUid, currentName, dispatchMessage, isGroupAdminOrCreator, showToast]);
 
   const handleSendContact = useCallback(
     (name: string, info: string) => {
       if (!selectedChat) return;
+      if (selectedChat.type === 'group' && selectedChat.onlyAdminsSendMessages && !isGroupAdminOrCreator(selectedChat)) {
+        showToast('Only admins can send messages in this group.');
+        return;
+      }
       const msg: Omit<Message, 'createdAt' | 'updatedAt' | 'expiresAt'> = {
         id: generateId('msg'),
         chatId: selectedChat.id,
@@ -1121,7 +1496,7 @@ export function ChatApp() {
       };
       void dispatchMessage(selectedChat, msg);
     },
-    [selectedChat, currentUid, currentName, dispatchMessage]
+    [selectedChat, currentUid, currentName, dispatchMessage, isGroupAdminOrCreator, showToast]
   );
 
   const handleTypingChange = useCallback(
@@ -1177,6 +1552,10 @@ export function ChatApp() {
   const handlePinMessage = useCallback(
     async (msg: Message) => {
       if (!selectedChat) return;
+      if (selectedChat.type === 'group' && !isGroupAdminOrCreator(selectedChat)) {
+        showToast('Only the group admin or creator can pin messages.');
+        return;
+      }
       try {
         await updateDoc(doc(db, 'chats', selectedChat.id), {
           pinnedMessageId: msg.id,
@@ -1188,11 +1567,15 @@ export function ChatApp() {
         handleFirestoreError(err, OperationType.UPDATE, `chats/${selectedChat.id}`);
       }
     },
-    [selectedChat, showToast]
+    [selectedChat, isGroupAdminOrCreator, showToast]
   );
 
   const handleUnpin = useCallback(async () => {
     if (!selectedChat) return;
+    if (selectedChat.type === 'group' && !isGroupAdminOrCreator(selectedChat)) {
+      showToast('Only the group admin or creator can unpin messages.');
+      return;
+    }
     try {
       await updateDoc(doc(db, 'chats', selectedChat.id), {
         pinnedMessageId: '',
@@ -1202,7 +1585,7 @@ export function ChatApp() {
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `chats/${selectedChat.id}`);
     }
-  }, [selectedChat]);
+  }, [selectedChat, isGroupAdminOrCreator, showToast]);
 
   const handleEditMessage = useCallback(
     async (msg: Message, newText: string) => {
@@ -1310,23 +1693,88 @@ export function ChatApp() {
     showToast('Chat cleared for you');
   }, [selectedChat, messages, currentUid, showToast]);
 
+  const handlePickCustomWallpaper = useCallback(
+    async (file: File) => {
+      if (!selectedChatId) return;
+      if (!file.type.startsWith('image/')) {
+        showToast('Please choose an image file.');
+        return;
+      }
+      try {
+        const key = `wallpaper_${currentUid}_${selectedChatId}`;
+        await saveLocalBlob(key, file, file.name, file.type || 'image/jpeg');
+        const url = URL.createObjectURL(file);
+        setCustomWallpaperUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return url;
+        });
+        showToast('Chat background updated');
+      } catch {
+        showToast('Could not save background image on this device.');
+      }
+    },
+    [currentUid, selectedChatId, showToast]
+  );
+
+  const handleRemoveCustomWallpaper = useCallback(async () => {
+    if (!selectedChatId) return;
+    try {
+      const key = `wallpaper_${currentUid}_${selectedChatId}`;
+      await deleteLocalBlob(key).catch(() => undefined);
+      setCustomWallpaperUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
+      showToast('Custom background removed');
+    } catch {
+      showToast('Could not remove background image.');
+    }
+  }, [currentUid, selectedChatId, showToast]);
+
+  const handleDeleteChatById = useCallback(
+    async (chatId: string) => {
+      try {
+        await deleteDoc(doc(db, 'chats', chatId));
+        if (selectedChatIdRef.current === chatId) {
+          setSelectedChatId(null);
+          setShowInfoDrawer(false);
+        }
+        await deleteLocalBlob(`wallpaper_${currentUid}_${chatId}`).catch(() => undefined);
+        showToast('Chat deleted');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `chats/${chatId}`);
+      }
+    },
+    [currentUid, showToast]
+  );
+
   const handleDeleteChat = useCallback(async () => {
     if (!selectedChat) return;
-    try {
-      await deleteDoc(doc(db, 'chats', selectedChat.id));
-      setSelectedChatId(null);
-      setShowInfoDrawer(false);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `chats/${selectedChat.id}`);
-    }
-  }, [selectedChat]);
+    await handleDeleteChatById(selectedChat.id);
+  }, [selectedChat, handleDeleteChatById]);
 
   // Call lifecycle handlers
-  const teardownCall = useCallback(() => {
+  const teardownCall = useCallback((playHangupTone = false) => {
+    const endingId = activeCallIdRef.current || callControllerRef.current?.callId || null;
+    stopRingtoneRef.current?.();
+    stopRingtoneRef.current = null;
+    stopOutgoingRingtoneRef.current?.();
+    stopOutgoingRingtoneRef.current = null;
+    if (
+      playHangupTone &&
+      soundEnabledRef.current &&
+      endingId &&
+      hangupTonePlayedForRef.current !== endingId
+    ) {
+      hangupTonePlayedForRef.current = endingId;
+      playCallTone('hangup');
+    }
     if (callDurationTimerRef.current) window.clearInterval(callDurationTimerRef.current);
     callDurationTimerRef.current = null;
     callControllerRef.current?.cleanup();
     callControllerRef.current = null;
+    activeCallIdRef.current = null;
+    connectedTonePlayedForRef.current = null;
     setLocalStream(null);
     setRemoteStream(null);
     setActiveCall(null);
@@ -1337,6 +1785,10 @@ export function ChatApp() {
     setCallNotice(null);
   }, []);
 
+  useEffect(() => {
+    teardownCallRef.current = teardownCall;
+  }, [teardownCall]);
+
   const handleStartCall = useCallback(
     async (targetUid: string, type: 'audio' | 'video', chatId = '') => {
       const receiver = publicUsers[targetUid];
@@ -1344,6 +1796,8 @@ export function ChatApp() {
         showToast('Contact is unavailable right now.');
         return;
       }
+      hangupTonePlayedForRef.current = null;
+      connectedTonePlayedForRef.current = null;
       setCallNotice(null);
       setCallConnectionState('new');
       const { stream, error } = await getUserMediaSafe(type);
@@ -1362,16 +1816,23 @@ export function ChatApp() {
         onCallUpdate: (callData) => {
           setActiveCall(callData);
           if (callData.status === 'accepted') {
+            stopOutgoingRingtoneRef.current?.();
+            stopOutgoingRingtoneRef.current = null;
+            if (soundEnabledRef.current && connectedTonePlayedForRef.current !== callData.id) {
+              connectedTonePlayedForRef.current = callData.id;
+              playCallTone('connect');
+            }
             setCallMode('active');
             if (!callDurationTimerRef.current) {
               callDurationTimerRef.current = window.setInterval(() => setCallDuration((s) => s + 1), 1000);
             }
           } else if (['declined', 'ended', 'missed'].includes(callData.status)) {
-            teardownCall();
+            teardownCall(true);
           }
         },
       });
       callControllerRef.current = controller;
+      activeCallIdRef.current = controller.callId;
       setActiveCall({
         id: controller.callId,
         chatId,
@@ -1393,6 +1854,13 @@ export function ChatApp() {
   const handleAcceptCall = useCallback(async () => {
     if (!incomingCall) return;
     stopRingtoneRef.current?.();
+    stopRingtoneRef.current = null;
+    hangupTonePlayedForRef.current = null;
+    activeCallIdRef.current = incomingCall.id;
+    if (soundEnabledRef.current && connectedTonePlayedForRef.current !== incomingCall.id) {
+      connectedTonePlayedForRef.current = incomingCall.id;
+      playCallTone('connect');
+    }
     setCallConnectionState('connecting');
     const { stream, error } = await getUserMediaSafe(incomingCall.type);
     if (error) setCallNotice(error);
@@ -1409,7 +1877,7 @@ export function ChatApp() {
       onCallUpdate: (callData) => {
         setActiveCall(callData);
         if (['ended', 'declined', 'missed'].includes(callData.status)) {
-          teardownCall();
+          teardownCall(true);
         }
       },
     });
@@ -1418,17 +1886,22 @@ export function ChatApp() {
 
   const handleDeclineCall = useCallback(async () => {
     stopRingtoneRef.current?.();
-    if (incomingCall) await updateCallStatus(incomingCall.id, 'declined', 0);
-    teardownCall();
+    stopRingtoneRef.current = null;
+    if (incomingCall) {
+      activeCallIdRef.current = incomingCall.id;
+      await updateCallStatus(incomingCall.id, 'declined', 0);
+    }
+    teardownCall(true);
   }, [incomingCall, teardownCall]);
 
   const handleEndCall = useCallback(async () => {
     const id = activeCall?.id || callControllerRef.current?.callId;
     const finalDur = callDurationRef.current;
     if (id) {
+      activeCallIdRef.current = id;
       await updateCallStatus(id, finalDur > 0 ? 'ended' : 'missed', finalDur);
     }
-    teardownCall();
+    teardownCall(true);
   }, [activeCall, teardownCall]);
 
   // Status handlers
@@ -1679,10 +2152,15 @@ export function ChatApp() {
                   setShowInfoDrawer(false);
                   setUnreadByChat((prev) => (prev[id] ? { ...prev, [id]: 0 } : prev));
                 }}
-                onOpenNewChat={() => setShowNewChat(true)}
+                onOpenNewChat={(mode) => {
+                  setNewChatInitialMode(mode || 'direct');
+                  setShowNewChat(true);
+                }}
                 onTogglePin={(id) => void toggleProfileList('pinnedChats', id)}
                 onToggleArchive={(id) => void toggleProfileList('archivedChats', id)}
                 onToggleMute={(id) => void toggleProfileList('mutedChats', id)}
+                onDeleteChat={(id) => void handleDeleteChatById(id)}
+                onPreviewProfile={setPreviewProfile}
               />
             </div>
 
@@ -1697,6 +2175,8 @@ export function ChatApp() {
                   enterToSend={profile?.enterToSend !== false}
                   readReceiptsEnabled={profile?.privacyReadReceipts !== false}
                   uploadingPct={uploadingPct}
+                  customWallpaperUrl={customWallpaperUrl}
+                  onPreviewProfile={setPreviewProfile}
                   onBack={() => setSelectedChatId(null)}
                   onOpenInfo={() => setShowInfoDrawer((v) => !v)}
                   onStartCall={(callType) => {
@@ -1718,6 +2198,9 @@ export function ChatApp() {
                   onDeleteForMe={handleDeleteForMe}
                   onDeleteForEveryone={handleDeleteForEveryone}
                   onOpenMedia={(src, type, caption, fileName) => setLightbox({ src, type, caption, fileName })}
+                  onToggleAdminOnlySend={(onlyAdmins) =>
+                    void handleUpdateGroupPermissions({ onlyAdminsSendMessages: onlyAdmins })
+                  }
                 />
 
                 {showInfoDrawer && (
@@ -1727,14 +2210,26 @@ export function ChatApp() {
                     publicUsers={publicUsers}
                     currentUid={currentUid}
                     profile={profile}
+                    customWallpaperUrl={customWallpaperUrl}
+                    onPickCustomWallpaper={(f) => void handlePickCustomWallpaper(f)}
+                    onRemoveCustomWallpaper={() => void handleRemoveCustomWallpaper()}
+                    onPreviewProfile={setPreviewProfile}
                     onClose={() => setShowInfoDrawer(false)}
                     onSetDisappearing={(sec) => {
+                      if (selectedChat.type === 'group' && !isGroupAdminOrCreator(selectedChat)) {
+                        showToast('Only the group admin or creator can change group settings.');
+                        return;
+                      }
                       void updateDoc(doc(db, 'chats', selectedChat.id), {
                         disappearingSeconds: sec,
                         updatedAt: serverTimestamp(),
                       });
                     }}
                     onSetWallpaper={(wp) => {
+                      if (selectedChat.type === 'group' && !isGroupAdminOrCreator(selectedChat)) {
+                        showToast('Only the group admin or creator can change group wallpaper.');
+                        return;
+                      }
                       void updateDoc(doc(db, 'chats', selectedChat.id), {
                         wallpaper: wp,
                         updatedAt: serverTimestamp(),
@@ -1746,25 +2241,72 @@ export function ChatApp() {
                     onToggleBlockUser={(uid) => void toggleProfileList('blockedUsers', uid)}
                     onClearChat={() => void handleClearChat()}
                     onDeleteChat={() => void handleDeleteChat()}
+                    onExitGroup={() => void handleExitGroup()}
+                    onUpdateGroupInfo={handleUpdateGroupInfo}
+                    onUpdateGroupPermissions={handleUpdateGroupPermissions}
+                    onGenerateGroupInvite={handleGenerateGroupInvite}
                     onAddGroupMember={(uid) => {
+                      if (!isGroupAdminOrCreator(selectedChat)) {
+                        showToast('Only the group admin or creator can add members.');
+                        return;
+                      }
+                      const targetName = publicUsers[uid]?.displayName || 'Member';
                       void updateDoc(doc(db, 'chats', selectedChat.id), {
                         participantIds: arrayUnion(uid),
                         updatedAt: serverTimestamp(),
-                      });
+                      })
+                        .then(() => postSystemMessage(selectedChat.id, `${currentName} added ${targetName}`))
+                        .catch((err) => handleFirestoreError(err, OperationType.UPDATE, `chats/${selectedChat.id}`));
                     }}
                     onRemoveGroupMember={(uid) => {
+                      if (!isGroupAdminOrCreator(selectedChat)) {
+                        showToast('Only the group admin or creator can remove members.');
+                        return;
+                      }
+                      if (uid === selectedChat.createdBy) {
+                        showToast('The group creator cannot be removed.');
+                        return;
+                      }
+                      const targetName = publicUsers[uid]?.displayName || 'Member';
+                      const remainingAdmins = selectedChat.adminIds.filter((id) => id !== uid);
+                      if (remainingAdmins.length === 0) {
+                        showToast('Promote another admin before removing the last admin.');
+                        return;
+                      }
                       void updateDoc(doc(db, 'chats', selectedChat.id), {
                         participantIds: arrayRemove(uid),
                         adminIds: arrayRemove(uid),
                         updatedAt: serverTimestamp(),
-                      });
+                      })
+                        .then(() => postSystemMessage(selectedChat.id, `${currentName} removed ${targetName}`))
+                        .catch((err) => handleFirestoreError(err, OperationType.UPDATE, `chats/${selectedChat.id}`));
                     }}
                     onToggleGroupAdmin={(uid) => {
+                      if (!isGroupAdminOrCreator(selectedChat)) {
+                        showToast('Only the group admin or creator can manage admins.');
+                        return;
+                      }
+                      if (uid === selectedChat.createdBy) {
+                        showToast('The group creator always remains an admin.');
+                        return;
+                      }
+                      const targetName = publicUsers[uid]?.displayName || 'Member';
                       const isAdm = selectedChat.adminIds.includes(uid);
+                      if (isAdm && selectedChat.adminIds.length <= 1) {
+                        showToast('A group must have at least one admin.');
+                        return;
+                      }
                       void updateDoc(doc(db, 'chats', selectedChat.id), {
                         adminIds: isAdm ? arrayRemove(uid) : arrayUnion(uid),
                         updatedAt: serverTimestamp(),
-                      });
+                      })
+                        .then(() =>
+                          postSystemMessage(
+                            selectedChat.id,
+                            isAdm ? `${targetName} is no longer an admin` : `${targetName} is now an admin`
+                          )
+                        )
+                        .catch((err) => handleFirestoreError(err, OperationType.UPDATE, `chats/${selectedChat.id}`));
                     }}
                     onOpenMedia={(src, type, caption, fileName) => setLightbox({ src, type, caption, fileName })}
                   />
@@ -1881,12 +2423,84 @@ export function ChatApp() {
         <NewChatModal
           currentUid={currentUid}
           publicUsers={publicUsers}
+          initialMode={newChatInitialMode}
           onClose={() => setShowNewChat(false)}
           onStartDirect={(uid) => void handleStartDirectChat(uid)}
           onStartCall={(uid, type) => void handleStartCall(uid, type)}
-          onCreateGroup={(n, d, m) => void handleCreateGroup(n, d, m)}
+          onCreateGroup={(n, d, m, p) => void handleCreateGroup(n, d, m, p)}
           onSendBroadcast={(ids, msg) => void handleSendBroadcast(ids, msg)}
         />
+      )}
+
+      {(pendingInvite || inviteError) && (
+        <div className="fixed inset-0 z-[105] flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-6 text-center shadow-xl dark:bg-[#202c33]">
+            {pendingInvite ? (
+              <>
+                <div className="mx-auto flex justify-center">
+                  <Avatar
+                    src={pendingInvite.groupPhoto}
+                    name={pendingInvite.groupName || 'Group'}
+                    size="xl"
+                  />
+                </div>
+                <p className="mt-4 text-xs font-medium uppercase tracking-wide text-[#008069] dark:text-[#00a884]">
+                  Group invite
+                </p>
+                <h3 className="mt-1 text-lg font-semibold text-[#111b21] dark:text-[#e9edef]">
+                  {pendingInvite.groupName}
+                </h3>
+                {pendingInvite.groupDescription && (
+                  <p className="mt-1.5 text-xs leading-relaxed text-[#54656f] dark:text-[#aebac1]">
+                    {pendingInvite.groupDescription}
+                  </p>
+                )}
+                {pendingInvite.memberCount && (
+                  <p className="mt-2 inline-flex items-center gap-1.5 text-xs text-[#667781] dark:text-[#8696a0]">
+                    <Users className="h-3.5 w-3.5" />
+                    {pendingInvite.memberCount} member{pendingInvite.memberCount === 1 ? '' : 's'}
+                  </p>
+                )}
+                <div className="mt-6 flex gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPendingInvite(null);
+                      setInviteError(null);
+                      if (window.location.hash.startsWith('#/join-group/')) window.location.hash = '';
+                    }}
+                    className="flex-1 rounded-lg border border-black/15 py-2.5 text-sm font-medium hover:bg-black/5 dark:border-white/15 dark:hover:bg-white/10"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={joiningInvite}
+                    onClick={() => void handleJoinPendingInvite()}
+                    className="flex-1 rounded-lg bg-[#008069] py-2.5 text-sm font-semibold text-white hover:bg-[#006d59] disabled:opacity-50"
+                  >
+                    {joiningInvite ? 'Joining...' : 'Join group'}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <h3 className="text-base font-semibold text-[#111b21] dark:text-[#e9edef]">Invite unavailable</h3>
+                <p className="mt-2 text-xs leading-relaxed text-[#54656f] dark:text-[#aebac1]">{inviteError}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInviteError(null);
+                    if (window.location.hash.startsWith('#/join-group/')) window.location.hash = '';
+                  }}
+                  className="mt-5 w-full rounded-lg bg-[#008069] py-2.5 text-sm font-semibold text-white hover:bg-[#006d59]"
+                >
+                  Close
+                </button>
+              </>
+            )}
+          </div>
+        </div>
       )}
 
       {appLocked && prefs.appLockEnabled && prefs.appLockPinHash && (
@@ -1933,6 +2547,13 @@ export function ChatApp() {
           onToggleCamera={() => callControllerRef.current?.toggleCamera() ?? true}
           onSwitchCamera={async () => await callControllerRef.current?.switchCamera()}
           onToggleScreenShare={async () => (await callControllerRef.current?.toggleScreenShare()) ?? false}
+        />
+      )}
+
+      {previewProfile && (
+        <ProfilePreviewModal
+          target={previewProfile}
+          onClose={() => setPreviewProfile(null)}
         />
       )}
 

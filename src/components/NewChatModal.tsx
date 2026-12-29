@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
+  Camera,
   Check,
   Contact2,
   Copy,
@@ -25,18 +26,26 @@ import {
   buildInviteMessage,
   fetchAllGoogleAndGmailContacts,
 } from '../lib/googleContacts';
-import { hashEmail, hashPhone, normalizePhone, parseVCFOrCSV } from '../lib/mediaUtils';
-import type { DeviceContact, PublicUser } from '../types';
+import {
+  blobToDataURL,
+  compressImageBlob,
+  hashEmail,
+  hashPhone,
+  normalizePhone,
+  parseVCFOrCSV,
+} from '../lib/mediaUtils';
+import { LIMITS, type DeviceContact, type PublicUser } from '../types';
 
 const DEVICE_CONTACTS_KEY = 'whatsapp-me-device-contacts';
 
 interface NewChatModalProps {
   currentUid: string;
   publicUsers: Record<string, PublicUser>;
+  initialMode?: 'direct' | 'device' | 'group' | 'broadcast';
   onClose: () => void;
   onStartDirect: (targetUid: string | null) => void;
   onStartCall?: (targetUid: string, type: 'audio' | 'video') => void;
-  onCreateGroup: (name: string, description: string, memberIds: string[]) => void;
+  onCreateGroup: (name: string, description: string, memberIds: string[], photoURL?: string) => void;
   onSendBroadcast?: (memberIds: string[], message: string) => void;
 }
 
@@ -63,6 +72,7 @@ function loadCachedDeviceContacts(uid: string): DeviceContact[] {
 export function NewChatModal({
   currentUid,
   publicUsers,
+  initialMode = 'direct',
   onClose,
   onStartDirect,
   onStartCall,
@@ -71,10 +81,12 @@ export function NewChatModal({
 }: NewChatModalProps) {
   const { connectGoogleContacts, clearGoogleContactsToken, hasGoogleContactsToken } = useAuth();
 
-  const [mode, setMode] = useState<'direct' | 'device' | 'group' | 'broadcast'>('direct');
+  const [mode, setMode] = useState<'direct' | 'device' | 'group' | 'broadcast'>(initialMode);
   const [query, setQuery] = useState('');
   const [groupName, setGroupName] = useState('');
   const [groupDesc, setGroupDesc] = useState('');
+  const [groupPhoto, setGroupPhoto] = useState('');
+  const groupPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const [broadcastText, setBroadcastText] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
   const [lookupStatus, setLookupStatus] = useState<string | null>(null);
@@ -459,23 +471,71 @@ export function NewChatModal({
         </div>
 
         {mode === 'group' && (
-          <div className="space-y-2.5 border-b border-black/8 px-5 py-3.5 dark:border-white/10">
-            <input
-              type="text"
-              value={groupName}
-              onChange={(e) => setGroupName(e.target.value)}
-              maxLength={80}
-              placeholder="Group name (required)"
-              className="w-full rounded-lg border border-black/15 bg-transparent px-3 py-2 text-sm focus:border-[#008069] focus:outline-none dark:border-white/15"
-            />
-            <input
-              type="text"
-              value={groupDesc}
-              onChange={(e) => setGroupDesc(e.target.value)}
-              maxLength={300}
-              placeholder="Group description (optional)"
-              className="w-full rounded-lg border border-black/15 bg-transparent px-3 py-2 text-sm focus:border-[#008069] focus:outline-none dark:border-white/15"
-            />
+          <div className="flex items-center gap-3 border-b border-black/8 px-5 py-3.5 dark:border-white/10">
+            <div className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => groupPhotoInputRef.current?.click()}
+                aria-label="Add group icon"
+                className="flex h-14 w-14 items-center justify-center overflow-hidden rounded-full bg-[#e9edef] text-[#54656f] transition-colors hover:bg-[#dfe5e7] dark:bg-[#2a3942] dark:text-[#aebac1]"
+              >
+                {groupPhoto ? (
+                  <img src={groupPhoto} alt="Group icon" className="h-full w-full object-cover" />
+                ) : (
+                  <Camera className="h-5 w-5" />
+                )}
+              </button>
+              {groupPhoto && (
+                <button
+                  type="button"
+                  onClick={() => setGroupPhoto('')}
+                  aria-label="Remove group icon"
+                  className="absolute -top-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full bg-rose-600 text-white shadow-xs"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+              <input
+                ref={groupPhotoInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file) return;
+                  try {
+                    const compressed = await compressImageBlob(file, 256, 0.72);
+                    const dataUrl = await blobToDataURL(compressed);
+                    if (dataUrl.length <= LIMITS.PHOTO_URL_MAX) {
+                      setGroupPhoto(dataUrl);
+                    } else {
+                      setLookupStatus('Image is too large — pick a smaller photo.');
+                    }
+                  } catch {
+                    setLookupStatus('Could not process that image.');
+                  }
+                }}
+              />
+            </div>
+            <div className="min-w-0 flex-1 space-y-2">
+              <input
+                type="text"
+                value={groupName}
+                onChange={(e) => setGroupName(e.target.value)}
+                maxLength={80}
+                placeholder="Group name (required)"
+                className="w-full rounded-lg border border-black/15 bg-transparent px-3 py-2 text-sm focus:border-[#008069] focus:outline-none dark:border-white/15"
+              />
+              <input
+                type="text"
+                value={groupDesc}
+                onChange={(e) => setGroupDesc(e.target.value)}
+                maxLength={300}
+                placeholder="Group description (optional)"
+                className="w-full rounded-lg border border-black/15 bg-transparent px-3 py-2 text-sm focus:border-[#008069] focus:outline-none dark:border-white/15"
+              />
+            </div>
           </div>
         )}
 
@@ -819,7 +879,7 @@ export function NewChatModal({
               type="button"
               disabled={!groupName.trim()}
               onClick={() => {
-                onCreateGroup(groupName.trim(), groupDesc.trim(), selected);
+                onCreateGroup(groupName.trim(), groupDesc.trim(), selected, groupPhoto);
                 onClose();
               }}
               className="min-h-[44px] w-full rounded-lg bg-[#008069] text-sm font-semibold text-white hover:bg-[#006d59] disabled:opacity-40"

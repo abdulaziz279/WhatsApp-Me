@@ -334,25 +334,96 @@ export function startRingtone(): () => void {
       o2.frequency.setValueAtTime(480, now);
       o1.type = 'sine';
       o2.type = 'sine';
-      g.gain.setValueAtTime(0.06, now);
-      g.gain.setValueAtTime(0.0001, now + 0.6);
+      g.gain.setValueAtTime(0.08, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.65);
       o1.connect(g);
       o2.connect(g);
       g.connect(ctx.destination);
       o1.start(now);
       o2.start(now);
-      o1.stop(now + 0.65);
-      o2.stop(now + 0.65);
+      o1.stop(now + 0.68);
+      o2.stop(now + 0.68);
+      window.setTimeout(() => void ctx.close().catch(() => undefined), 900);
     } catch {
       // Ignore autoplay blocks
     }
-    timer = window.setTimeout(playBurst, 2200);
+    timer = window.setTimeout(playBurst, 2000);
   };
   playBurst();
   return () => {
     stopped = true;
     if (timer) window.clearTimeout(timer);
   };
+}
+
+export function startOutgoingRingtone(): () => void {
+  let stopped = false;
+  let timer: number | undefined;
+  const playRingback = () => {
+    if (stopped) return;
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(425, now);
+      g.gain.setValueAtTime(0.045, now);
+      g.gain.setValueAtTime(0.045, now + 0.85);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 1.0);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 1.05);
+      window.setTimeout(() => void ctx.close().catch(() => undefined), 1200);
+    } catch {
+      // Ignore autoplay blocks
+    }
+    timer = window.setTimeout(playRingback, 3200);
+  };
+  playRingback();
+  return () => {
+    stopped = true;
+    if (timer) window.clearTimeout(timer);
+  };
+}
+
+export function playCallTone(kind: 'connect' | 'hangup'): void {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const g = ctx.createGain();
+    g.connect(ctx.destination);
+
+    if (kind === 'connect') {
+      const o1 = ctx.createOscillator();
+      o1.type = 'sine';
+      o1.frequency.setValueAtTime(523.25, now);
+      o1.frequency.setValueAtTime(659.25, now + 0.11);
+      g.gain.setValueAtTime(0.07, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
+      o1.connect(g);
+      o1.start(now);
+      o1.stop(now + 0.36);
+    } else {
+      const o1 = ctx.createOscillator();
+      o1.type = 'sine';
+      o1.frequency.setValueAtTime(480, now);
+      o1.frequency.setValueAtTime(340, now + 0.14);
+      g.gain.setValueAtTime(0.075, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+      o1.connect(g);
+      o1.start(now);
+      o1.stop(now + 0.4);
+    }
+    window.setTimeout(() => void ctx.close().catch(() => undefined), 600);
+  } catch {
+    // Ignore autoplay blocks
+  }
 }
 
 export function getInitials(name: string): string {

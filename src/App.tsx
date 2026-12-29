@@ -1,10 +1,11 @@
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ChatApp } from './components/ChatApp';
+import { ProfileSetupView } from './components/ProfileSetupView';
 import { SignInView } from './components/SignInView';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 
 function AppShell() {
-  const { authReady, user } = useAuth();
+  const { authReady, user, needsProfileSetup } = useAuth();
 
   if (!authReady) {
     return (
@@ -17,7 +18,9 @@ function AppShell() {
     );
   }
 
-  return user ? <ChatApp key={user.uid} /> : <SignInView />;
+  if (!user) return <SignInView />;
+  if (needsProfileSetup) return <ProfileSetupView />;
+  return <ChatApp key={user.uid} />;
 }
 
 export default function App() {

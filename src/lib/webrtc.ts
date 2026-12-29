@@ -17,6 +17,8 @@ const ICE_CONFIG: RTCConfiguration = {
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
     { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun3.l.google.com:19302' },
+    { urls: 'stun:stun4.l.google.com:19302' },
   ],
 };
 
@@ -217,7 +219,29 @@ export async function startOutgoingCall(params: {
   }
 
   wireRemoteTracks(pc, remoteStream, onRemoteStream);
-  pc.onconnectionstatechange = () => onConnectionState?.(pc.connectionState);
+  const pendingCandidates: RTCIceCandidateInit[] = [];
+  const flushCandidates = () => {
+    while (pendingCandidates.length > 0) {
+      const next = pendingCandidates.shift();
+      if (next) void pc.addIceCandidate(new RTCIceCandidate(next)).catch(() => undefined);
+    }
+  };
+  const emitConnState = () => {
+    const s = pc.connectionState;
+    if (s && s !== 'new') {
+      onConnectionState?.(s);
+    } else if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+      onConnectionState?.('connected');
+    } else if (pc.iceConnectionState === 'failed') {
+      onConnectionState?.('failed');
+    } else if (pc.iceConnectionState === 'disconnected') {
+      onConnectionState?.('disconnected');
+    } else {
+      onConnectionState?.('connecting');
+    }
+  };
+  pc.onconnectionstatechange = emitConnState;
+  pc.oniceconnectionstatechange = emitConnState;
 
   const offerCandidatesCol = collection(db, 'calls', callId, 'offerCandidates');
   const answerCandidatesCol = collection(db, 'calls', callId, 'answerCandidates');
@@ -276,7 +300,10 @@ export async function startOutgoingCall(params: {
             type: data.answer.type as RTCSdpType,
             sdp: data.answer.sdp,
           });
-          void pc.setRemoteDescription(answerDesc).catch(() => undefined);
+          void pc
+            .setRemoteDescription(answerDesc)
+            .then(() => flushCandidates())
+            .catch(() => undefined);
         }
       },
       (err) => handleFirestoreError(err, OperationType.GET, `calls/${callId}`)
@@ -291,11 +318,16 @@ export async function startOutgoingCall(params: {
           if (change.type === 'added') {
             const d = change.doc.data();
             if (d.candidate) {
-              void pc.addIceCandidate(new RTCIceCandidate({
+              const cand: RTCIceCandidateInit = {
                 candidate: d.candidate,
                 sdpMid: d.sdpMid ?? undefined,
                 sdpMLineIndex: d.sdpMLineIndex ?? undefined,
-              })).catch(() => undefined);
+              };
+              if (pc.currentRemoteDescription) {
+                void pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => undefined);
+              } else {
+                pendingCandidates.push(cand);
+              }
             }
           }
         });
@@ -310,6 +342,7 @@ export async function startOutgoingCall(params: {
     pc.onicecandidate = null;
     pc.ontrack = null;
     pc.onconnectionstatechange = null;
+    pc.oniceconnectionstatechange = null;
     pc.close();
     localStream?.getTracks().forEach((t) => t.stop());
   };
@@ -335,7 +368,29 @@ export async function acceptIncomingCall(params: {
   }
 
   wireRemoteTracks(pc, remoteStream, onRemoteStream);
-  pc.onconnectionstatechange = () => onConnectionState?.(pc.connectionState);
+  const pendingCandidates: RTCIceCandidateInit[] = [];
+  const flushCandidates = () => {
+    while (pendingCandidates.length > 0) {
+      const next = pendingCandidates.shift();
+      if (next) void pc.addIceCandidate(new RTCIceCandidate(next)).catch(() => undefined);
+    }
+  };
+  const emitConnState = () => {
+    const s = pc.connectionState;
+    if (s && s !== 'new') {
+      onConnectionState?.(s);
+    } else if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+      onConnectionState?.('connected');
+    } else if (pc.iceConnectionState === 'failed') {
+      onConnectionState?.('failed');
+    } else if (pc.iceConnectionState === 'disconnected') {
+      onConnectionState?.('disconnected');
+    } else {
+      onConnectionState?.('connecting');
+    }
+  };
+  pc.onconnectionstatechange = emitConnState;
+  pc.oniceconnectionstatechange = emitConnState;
 
   const callDocRef = doc(db, 'calls', callId);
   const offerCandidatesCol = collection(db, 'calls', callId, 'offerCandidates');
@@ -358,6 +413,7 @@ export async function acceptIncomingCall(params: {
     await pc.setRemoteDescription(
       new RTCSessionDescription({ type: call.offer.type as RTCSdpType, sdp: call.offer.sdp })
     );
+    flushCandidates();
   }
 
   const answerDescription = await pc.createAnswer();
@@ -381,11 +437,16 @@ export async function acceptIncomingCall(params: {
           if (change.type === 'added') {
             const d = change.doc.data();
             if (d.candidate) {
-              void pc.addIceCandidate(new RTCIceCandidate({
+              const cand: RTCIceCandidateInit = {
                 candidate: d.candidate,
                 sdpMid: d.sdpMid ?? undefined,
                 sdpMLineIndex: d.sdpMLineIndex ?? undefined,
-              })).catch(() => undefined);
+              };
+              if (pc.currentRemoteDescription) {
+                void pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => undefined);
+              } else {
+                pendingCandidates.push(cand);
+              }
             }
           }
         });
@@ -410,6 +471,7 @@ export async function acceptIncomingCall(params: {
     pc.onicecandidate = null;
     pc.ontrack = null;
     pc.onconnectionstatechange = null;
+    pc.oniceconnectionstatechange = null;
     pc.close();
     localStream?.getTracks().forEach((t) => t.stop());
   };

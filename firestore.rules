@@ -59,6 +59,11 @@ service cloud.firestore {
         && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantIds;
     }
 
+    function isGroupAdminOrCreator(chatData) {
+      return request.auth.uid == chatData.createdBy
+        || request.auth.uid in chatData.adminIds;
+    }
+
     function isCallParticipant(callId) {
       return isSignedIn()
         && exists(/databases/$(database)/documents/calls/$(callId))
@@ -129,13 +134,14 @@ service cloud.firestore {
           'participantIds', 'adminIds', 'createdBy',
           'lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastMessageTime',
           'disappearingSeconds', 'pinnedMessageId', 'pinnedMessageText', 'wallpaper',
+          'inviteCode', 'onlyAdminsEditInfo', 'onlyAdminsSendMessages', 'onlyAdminsAddMembers',
           'createdAt', 'updatedAt'
         ])
         && data.id == chatId
         && data.type in ['direct', 'group']
         && isOptString(data, 'name', 80)
         && isOptString(data, 'description', 300)
-        && isOptString(data, 'photoURL', 2000)
+        && isOptString(data, 'photoURL', 40000)
         && data.participantIds is list && data.participantIds.size() >= 1 && data.participantIds.size() <= 50 && data.participantIds[0] is string
         && data.adminIds is list && data.adminIds.size() >= 1 && data.adminIds.size() <= 20 && data.adminIds[0] is string
         && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
@@ -147,6 +153,10 @@ service cloud.firestore {
         && isOptString(data, 'pinnedMessageId', 128)
         && isOptString(data, 'pinnedMessageText', 300)
         && isOptString(data, 'wallpaper', 32)
+        && isOptString(data, 'inviteCode', 48)
+        && isOptBool(data, 'onlyAdminsEditInfo')
+        && isOptBool(data, 'onlyAdminsSendMessages')
+        && isOptBool(data, 'onlyAdminsAddMembers')
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -366,32 +376,68 @@ service cloud.firestore {
       allow update: if isVerifiedUser()
         && isValidId(chatId)
         && isValidChat(incoming(), chatId)
-        && request.auth.uid in existing().participantIds
         && incoming().id == existing().id
         && incoming().type == existing().type
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastMessageTime', 'updatedAt'
-          ]) ||
-          ((existing().type == 'direct' || request.auth.uid in existing().adminIds)
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'disappearingSeconds', 'pinnedMessageId', 'pinnedMessageText', 'wallpaper', 'updatedAt'
-            ])) ||
+          // Existing member updates
+          (request.auth.uid in existing().participantIds && (
+            // Last message metadata update (restricted when only admins can send in a group)
+            ((existing().type == 'direct'
+                || incoming().lastMessageType == 'system'
+                || !('onlyAdminsSendMessages' in existing())
+                || existing().onlyAdminsSendMessages != true
+                || isGroupAdminOrCreator(existing()))
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastMessageTime', 'updatedAt'
+              ])) ||
+            // Chat settings (direct: either user; group: strictly admin or creator)
+            ((existing().type == 'direct' || isGroupAdminOrCreator(existing()))
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'disappearingSeconds', 'pinnedMessageId', 'pinnedMessageText', 'wallpaper', 'updatedAt'
+              ])) ||
+            // Group modification, icon, members, admins, invite link, and permissions (strictly admin or creator; creator cannot be removed/demoted by another admin)
+            (existing().type == 'group'
+              && isGroupAdminOrCreator(existing())
+              && existing().createdBy in incoming().participantIds
+              && existing().createdBy in incoming().adminIds
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'description', 'photoURL', 'participantIds', 'adminIds',
+                'inviteCode', 'onlyAdminsEditInfo', 'onlyAdminsSendMessages', 'onlyAdminsAddMembers',
+                'updatedAt'
+              ])) ||
+            // Member exiting the group themselves (admins exiting may promote a remaining member if sole admin)
+            (existing().type == 'group'
+              && !(request.auth.uid in incoming().participantIds)
+              && existing().participantIds.hasAll(incoming().participantIds)
+              && incoming().participantIds.size() == existing().participantIds.size() - 1
+              && (isGroupAdminOrCreator(existing()) || incoming().adminIds == existing().adminIds)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'participantIds', 'adminIds', 'updatedAt'
+              ]))
+          )) ||
+          // Non-member joining via active group invite link created by admin/creator
           (existing().type == 'group'
-            && request.auth.uid in existing().adminIds
+            && 'inviteCode' in existing()
+            && existing().inviteCode is string
+            && existing().inviteCode.size() >= 8
+            && exists(/databases/$(database)/documents/groupInvites/$(existing().inviteCode))
+            && !(request.auth.uid in existing().participantIds)
+            && request.auth.uid in incoming().participantIds
+            && incoming().participantIds.hasAll(existing().participantIds)
+            && incoming().participantIds.size() == existing().participantIds.size() + 1
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'description', 'photoURL', 'participantIds', 'adminIds', 'updatedAt'
+              'participantIds', 'updatedAt'
             ]))
         );
       allow delete: if isValidId(chatId)
         && isVerifiedUser()
         && request.auth.uid in existing().participantIds
-        && (existing().type == 'direct' || request.auth.uid in existing().adminIds);
+        && (existing().type == 'direct' || isGroupAdminOrCreator(existing()));
 
-      // Messages Subcollection (Master Gate checks parent chat membership)
+      // Messages Subcollection (Master Gate checks parent chat membership & admin-only send setting)
       match /messages/{messageId} {
         allow get: if isValidId(chatId) && isValidId(messageId) && isChatMember(chatId);
         allow list: if isChatMember(chatId);
@@ -402,7 +448,14 @@ service cloud.firestore {
           && incoming().senderId == request.auth.uid
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && isChatMember(chatId);
+          && isChatMember(chatId)
+          && (
+            incoming().type == 'system'
+            || get(/databases/$(database)/documents/chats/$(chatId)).data.type != 'group'
+            || !('onlyAdminsSendMessages' in get(/databases/$(database)/documents/chats/$(chatId)).data)
+            || get(/databases/$(database)/documents/chats/$(chatId)).data.onlyAdminsSendMessages != true
+            || isGroupAdminOrCreator(get(/databases/$(database)/documents/chats/$(chatId)).data)
+          );
         allow update: if isVerifiedUser()
           && isValidId(chatId)
           && isValidId(messageId)
@@ -450,6 +503,31 @@ service cloud.firestore {
           && isChatMember(chatId);
         allow delete: if isValidId(chatId) && isValidId(userId) && isOwner(userId) && isChatMember(chatId);
       }
+    }
+
+    // ---- Group Invite Links (Exact-Match Lookup, No Listing) ----
+    match /groupInvites/{inviteCode} {
+      allow get: if isValidId(inviteCode) && isSignedIn();
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(inviteCode)
+        && incoming().keys().hasAll(['code', 'chatId', 'groupName', 'createdBy', 'createdAt'])
+        && incoming().keys().hasOnly(['code', 'chatId', 'groupName', 'groupPhoto', 'groupDescription', 'memberCount', 'createdBy', 'createdAt'])
+        && incoming().code == inviteCode
+        && incoming().chatId is string && isValidId(incoming().chatId)
+        && incoming().groupName is string && incoming().groupName.size() <= 80
+        && isOptString(incoming(), 'groupPhoto', 40000)
+        && isOptString(incoming(), 'groupDescription', 300)
+        && isOptNumber(incoming(), 'memberCount', 1, 50)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && isChatMember(incoming().chatId)
+        && isGroupAdminOrCreator(get(/databases/$(database)/documents/chats/$(incoming().chatId)).data);
+      allow update: if false;
+      allow delete: if isValidId(inviteCode)
+        && isVerifiedUser()
+        && isChatMember(existing().chatId)
+        && isGroupAdminOrCreator(get(/databases/$(database)/documents/chats/$(existing().chatId)).data);
     }
 
     // ---- 24-Hour Status / Stories ----

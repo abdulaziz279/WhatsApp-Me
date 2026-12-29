@@ -15,6 +15,8 @@ import { clearLocalMediaCache } from '../lib/offlineDb';
 import { LIMITS, type SavedAccount, type UserProfile } from '../types';
 
 const SAVED_ACCOUNTS_KEY = 'whatsapp-me-saved-accounts';
+const PENDING_REG_PHONE_KEY = 'whatsapp-me-pending-reg-phone';
+const NEEDS_PROFILE_SETUP_KEY = 'whatsapp-me-needs-profile-setup';
 
 // Keep Google Workspace OAuth token strictly in memory (never localStorage/sessionStorage)
 let inMemoryGoogleToken: string | null = null;
@@ -28,8 +30,18 @@ interface AuthContextValue {
   isSwitchingAccount: boolean;
   savedAccounts: SavedAccount[];
   hasGoogleContactsToken: boolean;
+  needsProfileSetup: boolean;
+  pendingRegistrationPhone: string;
   clearAuthError: () => void;
-  signInWithGoogle: (loginHintEmail?: string) => Promise<void>;
+  savePendingRegistrationPhone: (phone: string) => void;
+  clearPendingRegistrationPhone: () => void;
+  completeOnboarding: (data: {
+    displayName: string;
+    photoURL?: string;
+    about?: string;
+    phoneNumber?: string;
+  }) => Promise<void>;
+  signInWithGoogle: (loginHintEmail?: string, opts?: { isRegistration?: boolean }) => Promise<void>;
   connectGoogleContacts: () => Promise<string | null>;
   clearGoogleContactsToken: () => void;
   switchAccount: (email?: string) => Promise<void>;
@@ -106,8 +118,42 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isSwitchingAccount, setIsSwitchingAccount] = useState(false);
   const [savedAccounts, setSavedAccounts] = useState<SavedAccount[]>(() => loadSavedAccounts());
   const [hasGoogleContactsToken, setHasGoogleContactsToken] = useState(false);
+  const [needsProfileSetup, setNeedsProfileSetup] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem(NEEDS_PROFILE_SETUP_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [pendingRegistrationPhone, setPendingRegistrationPhone] = useState<string>(() => {
+    try {
+      return sessionStorage.getItem(PENDING_REG_PHONE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
 
   const clearAuthError = useCallback(() => setAuthError(null), []);
+
+  const savePendingRegistrationPhone = useCallback((phone: string) => {
+    const clean = phone.trim().slice(0, LIMITS.PHONE_MAX);
+    setPendingRegistrationPhone(clean);
+    try {
+      if (clean) sessionStorage.setItem(PENDING_REG_PHONE_KEY, clean);
+      else sessionStorage.removeItem(PENDING_REG_PHONE_KEY);
+    } catch {
+      // ignore sessionStorage failures
+    }
+  }, []);
+
+  const clearPendingRegistrationPhone = useCallback(() => {
+    setPendingRegistrationPhone('');
+    try {
+      sessionStorage.removeItem(PENDING_REG_PHONE_KEY);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const recordSavedAccount = useCallback((acct: SavedAccount) => {
     setSavedAccounts((prev) => {
@@ -189,11 +235,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const photoURL = (user.photoURL || '').slice(0, LIMITS.PHOTO_URL_MAX);
         const handle = displayName.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 80);
 
-        if (!snap.exists()) {
+        let regPhone = '';
+        let cameFromRegistration = false;
+        try {
+          regPhone = (sessionStorage.getItem(PENDING_REG_PHONE_KEY) || '').trim().slice(0, LIMITS.PHONE_MAX);
+          cameFromRegistration = sessionStorage.getItem(NEEDS_PROFILE_SETUP_KEY) === '1';
+        } catch {
+          // ignore
+        }
+
+        const isNewUser = !snap.exists();
+        const existingPhone = snap.exists() ? String(snap.data().phoneNumber || '') : '';
+        const targetPhone =
+          regPhone && (!existingPhone || cameFromRegistration) ? regPhone : existingPhone;
+
+        if (isNewUser) {
           await setDoc(userRef, {
             uid,
             email: (user.email || '').slice(0, 254),
-            phoneNumber: '',
+            phoneNumber: targetPhone,
             displayName,
             photoURL,
             about: 'Hey there! I am using WhatsApp Me.',
@@ -210,8 +270,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
+        } else if (regPhone && regPhone !== existingPhone) {
+          await updateDoc(userRef, {
+            phoneNumber: regPhone,
+            updatedAt: serverTimestamp(),
+          }).catch(() => undefined);
         }
         if (!isStillCurrent()) return;
+
+        // First-time registration (or explicit registration flow on a new account) enters Profile Info screen
+        if (isNewUser || cameFromRegistration) {
+          try {
+            sessionStorage.setItem(NEEDS_PROFILE_SETUP_KEY, '1');
+          } catch {
+            // ignore
+          }
+          setNeedsProfileSetup(true);
+        }
 
         const pubSnap = await getDoc(pubRef);
         if (!isStillCurrent()) return;
@@ -248,9 +323,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        const existingPhone = snap.exists() ? String(snap.data().phoneNumber || '') : '';
-        if (normalizePhone(existingPhone) && isStillCurrent()) {
-          const pHash = await hashPhone(existingPhone);
+        if (normalizePhone(targetPhone) && isStillCurrent()) {
+          const pHash = await hashPhone(targetPhone);
           if (pHash && isStillCurrent()) {
             const pRef = doc(db, 'phoneDirectory', pHash);
             const pSnap = await getDoc(pRef).catch(() => null);
@@ -258,6 +332,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               await setDoc(pRef, { uid, createdAt: serverTimestamp() }).catch(() => undefined);
             }
           }
+        }
+
+        if (regPhone && isStillCurrent()) {
+          try {
+            sessionStorage.removeItem(PENDING_REG_PHONE_KEY);
+          } catch {
+            // ignore
+          }
+          setPendingRegistrationPhone('');
         }
       } catch (err) {
         // Ignore transient permission errors after the user switched accounts or signed out
@@ -324,19 +407,40 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [authReady, user, recordSavedAccount]);
 
   // Standard Google Sign-In WITHOUT blocking sensitive scopes so verification completes cleanly
-  const signInWithGoogle = useCallback(async (loginHintEmail?: string) => {
-    setAuthError(null);
-    try {
-      const provider = new GoogleAuthProvider();
-      const params: Record<string, string> = { prompt: 'select_account' };
-      if (loginHintEmail) params.login_hint = loginHintEmail;
-      provider.setCustomParameters(params);
-      await signInWithPopup(auth, provider);
-    } catch (err: unknown) {
-      const msg = formatGoogleAuthError(err);
-      if (msg) setAuthError(msg);
-    }
-  }, []);
+  const signInWithGoogle = useCallback(
+    async (loginHintEmail?: string, opts?: { isRegistration?: boolean }) => {
+      setAuthError(null);
+      try {
+        if (opts?.isRegistration) {
+          sessionStorage.setItem(NEEDS_PROFILE_SETUP_KEY, '1');
+        } else {
+          sessionStorage.removeItem(NEEDS_PROFILE_SETUP_KEY);
+          setNeedsProfileSetup(false);
+        }
+      } catch {
+        // ignore
+      }
+      try {
+        const provider = new GoogleAuthProvider();
+        const params: Record<string, string> = { prompt: 'select_account' };
+        if (loginHintEmail) params.login_hint = loginHintEmail;
+        provider.setCustomParameters(params);
+        await signInWithPopup(auth, provider);
+      } catch (err: unknown) {
+        if (opts?.isRegistration) {
+          try {
+            sessionStorage.removeItem(NEEDS_PROFILE_SETUP_KEY);
+          } catch {
+            // ignore
+          }
+          setNeedsProfileSetup(false);
+        }
+        const msg = formatGoogleAuthError(err);
+        if (msg) setAuthError(msg);
+      }
+    },
+    []
+  );
 
   // Incremental Google Contacts permission requested only when syncing Gmail contacts
   const connectGoogleContacts = useCallback(async (): Promise<string | null> => {
@@ -418,6 +522,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         updatedAt: serverTimestamp(),
       }).catch(() => undefined);
     }
+    try {
+      sessionStorage.removeItem(NEEDS_PROFILE_SETUP_KEY);
+      sessionStorage.removeItem(PENDING_REG_PHONE_KEY);
+    } catch {
+      // ignore
+    }
+    setNeedsProfileSetup(false);
+    setPendingRegistrationPhone('');
     if (window.location.hash.startsWith('#/chat/')) {
       window.location.hash = '';
     }
@@ -514,6 +626,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [profile?.phoneNumber]
   );
 
+  const completeOnboarding = useCallback(
+    async (data: { displayName: string; photoURL?: string; about?: string; phoneNumber?: string }) => {
+      const patch: Partial<UserProfile> = {
+        displayName: data.displayName.trim().slice(0, LIMITS.DISPLAY_NAME_MAX) || 'User',
+      };
+      if (data.photoURL !== undefined) patch.photoURL = data.photoURL.slice(0, LIMITS.PHOTO_URL_MAX);
+      if (data.about !== undefined) patch.about = data.about.trim().slice(0, LIMITS.ABOUT_MAX);
+      if (data.phoneNumber !== undefined && data.phoneNumber.trim()) {
+        patch.phoneNumber = data.phoneNumber.trim().slice(0, LIMITS.PHONE_MAX);
+      }
+      await updateProfileSettings(patch);
+      try {
+        sessionStorage.removeItem(NEEDS_PROFILE_SETUP_KEY);
+        sessionStorage.removeItem(PENDING_REG_PHONE_KEY);
+      } catch {
+        // ignore
+      }
+      setPendingRegistrationPhone('');
+      setNeedsProfileSetup(false);
+    },
+    [updateProfileSettings]
+  );
+
   return (
     <AuthContext.Provider
       value={{
@@ -524,7 +659,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isSwitchingAccount,
         savedAccounts,
         hasGoogleContactsToken,
+        needsProfileSetup,
+        pendingRegistrationPhone,
         clearAuthError,
+        savePendingRegistrationPhone,
+        clearPendingRegistrationPhone,
+        completeOnboarding,
         signInWithGoogle,
         connectGoogleContacts,
         clearGoogleContactsToken,

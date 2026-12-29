@@ -103,8 +103,23 @@ export interface Chat {
   pinnedMessageId?: string;
   pinnedMessageText?: string;
   wallpaper?: string;
+  inviteCode?: string;
+  onlyAdminsEditInfo?: boolean;
+  onlyAdminsSendMessages?: boolean;
+  onlyAdminsAddMembers?: boolean;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
+}
+
+export interface GroupInvite {
+  code: string;
+  chatId: string;
+  groupName: string;
+  groupPhoto?: string;
+  groupDescription?: string;
+  memberCount?: number;
+  createdBy: string;
+  createdAt?: Timestamp | null;
 }
 
 export interface Message {
