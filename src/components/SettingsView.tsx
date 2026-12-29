@@ -31,6 +31,7 @@ import {
   X,
 } from 'lucide-react';
 import { Avatar } from './Avatar';
+import { DevicePermissionsPanel } from './DevicePermissionsPanel';
 import { PWAInstallButton } from './PWAInstallButton';
 import { useAuth } from '../contexts/AuthContext';
 import {
@@ -71,6 +72,7 @@ type SettingsSection =
   | 'profile'
   | 'account'
   | 'privacy'
+  | 'permissions'
   | 'chats'
   | 'notifications'
   | 'storage'
@@ -369,6 +371,7 @@ export function SettingsView({
   }> = [
     { id: 'account', title: 'Account', subtitle: 'Phone number, two-step PIN, switch account, delete', icon: KeyRound },
     { id: 'privacy', title: 'Privacy', subtitle: 'Last seen, status, blocked contacts, app lock', icon: Lock },
+    { id: 'permissions', title: 'Permissions', subtitle: 'Microphone, camera, and notification panel', icon: ShieldCheck },
     { id: 'chats', title: 'Chats', subtitle: 'Theme, wallpapers, font size, backup, archive', icon: MessageSquare },
     { id: 'notifications', title: 'Notifications', subtitle: 'Message & call tones, vibrate, desktop alerts', icon: Bell },
     { id: 'storage', title: 'Storage and data', subtitle: 'Network usage, auto-download, upload quality', icon: HardDrive },
@@ -936,6 +939,21 @@ export function SettingsView({
                 </div>
               )}
             </div>
+          </div>
+        );
+
+      case 'permissions':
+        return (
+          <div className="space-y-4">
+            <p className="text-xs leading-relaxed text-[#54656f] dark:text-[#aebac1]">
+              Allow access to your device microphone, camera, and notification panel so audio calls, video calls, voice notes, and background message alerts work smoothly.
+            </p>
+            <DevicePermissionsPanel
+              onStatusChange={(next) => {
+                setNotifPermission(next.notifications === 'prompt' ? 'default' : next.notifications);
+              }}
+              onNotify={(msg) => flash(msg)}
+            />
           </div>
         );
 
@@ -1508,7 +1526,13 @@ export function SettingsView({
                 <ArrowLeft className="h-5 w-5" />
               </button>
               <h2 className="text-base font-semibold capitalize">
-                {section === 'storage' ? 'Storage and data' : section === 'language' ? 'App language' : section}
+                {section === 'storage'
+                  ? 'Storage and data'
+                  : section === 'language'
+                  ? 'App language'
+                  : section === 'permissions'
+                  ? 'Device permissions'
+                  : section}
               </h2>
             </header>
 

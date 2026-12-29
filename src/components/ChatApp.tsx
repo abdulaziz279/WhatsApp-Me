@@ -37,7 +37,13 @@ import { ForwardModal } from './ForwardModal';
 import { InfoDrawer } from './InfoDrawer';
 import { MediaLightbox } from './MediaLightbox';
 import { NewChatModal } from './NewChatModal';
+import { DevicePermissionsModal } from './DevicePermissionsPanel';
 import { ProfilePreviewModal, type ProfilePreviewTarget } from './ProfilePreviewModal';
+import {
+  queryDevicePermissions,
+  subscribePermissionChanges,
+  type DevicePermissionsState,
+} from '../lib/devicePermissions';
 import { SettingsView } from './SettingsView';
 import { StarredView } from './StarredView';
 import { StatusView } from './StatusView';
@@ -177,6 +183,17 @@ export function ChatApp() {
   const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
     typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
   );
+  const [devicePermissions, setDevicePermissions] = useState<DevicePermissionsState>({
+    microphone: 'prompt',
+    camera: 'prompt',
+    notifications:
+      typeof window !== 'undefined' && 'Notification' in window
+        ? Notification.permission === 'default'
+          ? 'prompt'
+          : Notification.permission
+        : 'unsupported',
+  });
+  const [showPermissionsModal, setShowPermissionsModal] = useState(false);
   const [notifBannerDismissed, setNotifBannerDismissed] = useState<boolean>(() => {
     try {
       return localStorage.getItem(`whatsapp-me-notif-dismissed-${currentUid}`) === '1';
@@ -184,6 +201,23 @@ export function ChatApp() {
       return false;
     }
   });
+
+  useEffect(() => {
+    let active = true;
+    const sync = () => {
+      void queryDevicePermissions().then((next) => {
+        if (!active) return;
+        setDevicePermissions(next);
+        setNotifPermission(next.notifications === 'prompt' ? 'default' : next.notifications);
+      });
+    };
+    sync();
+    const unsub = subscribePermissionChanges(sync);
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
   const callControllerRef = useRef<ActiveCallController | null>(null);
   const callDurationTimerRef = useRef<number | null>(null);
   const stopRingtoneRef = useRef<(() => void) | null>(null);
@@ -2144,8 +2178,14 @@ export function ChatApp() {
                 selectedChatId={selectedChatId}
                 isOnline={isOnline}
                 pendingOutboxCount={pendingOutboxCount}
-                showNotifBanner={notifPermission === 'default' && !notifBannerDismissed}
+                showNotifBanner={
+                  !notifBannerDismissed &&
+                  (notifPermission === 'default' ||
+                    devicePermissions.microphone === 'prompt' ||
+                    devicePermissions.camera === 'prompt')
+                }
                 onEnableNotifications={() => void handleEnableNotifications()}
+                onOpenPermissions={() => setShowPermissionsModal(true)}
                 onDismissNotifBanner={handleDismissNotifBanner}
                 onSelectChat={(id) => {
                   setSelectedChatId(id);
@@ -2554,6 +2594,17 @@ export function ChatApp() {
         <ProfilePreviewModal
           target={previewProfile}
           onClose={() => setPreviewProfile(null)}
+        />
+      )}
+
+      {showPermissionsModal && (
+        <DevicePermissionsModal
+          onClose={() => setShowPermissionsModal(false)}
+          onStatusChange={(next) => {
+            setDevicePermissions(next);
+            setNotifPermission(next.notifications === 'prompt' ? 'default' : next.notifications);
+          }}
+          onNotify={showToast}
         />
       )}
 

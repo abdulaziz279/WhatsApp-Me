@@ -36,6 +36,7 @@ interface ChatListSidebarProps {
   pendingOutboxCount: number;
   showNotifBanner?: boolean;
   onEnableNotifications?: () => void;
+  onOpenPermissions?: () => void;
   onDismissNotifBanner?: () => void;
   onSelectChat: (chatId: string) => void;
   onOpenNewChat: (mode?: 'direct' | 'device' | 'group' | 'broadcast') => void;
@@ -104,6 +105,7 @@ export function ChatListSidebar({
   pendingOutboxCount,
   showNotifBanner,
   onEnableNotifications,
+  onOpenPermissions,
   onDismissNotifBanner,
   onSelectChat,
   onOpenNewChat,
@@ -286,25 +288,25 @@ export function ChatListSidebar({
         </div>
       </header>
 
-      {/* Notification permission prompt */}
-      {showNotifBanner && onEnableNotifications && (
+      {/* Device permissions prompt (mic, camera, notifications) */}
+      {showNotifBanner && (onOpenPermissions || onEnableNotifications) && (
         <div className="mx-3 mb-2 flex items-center gap-2.5 rounded-xl bg-[#e7fce3] px-3 py-2 text-xs text-[#0b3b2c] dark:bg-[#0a332c] dark:text-[#d9fdd3]">
           <Bell className="h-4 w-4 shrink-0 text-[#008069] dark:text-[#00a884]" />
           <span className="min-w-0 flex-1 leading-snug">
-            Get message alerts in your notification panel.
+            Allow mic, camera &amp; notification panel access.
           </span>
           <button
             type="button"
-            onClick={onEnableNotifications}
+            onClick={onOpenPermissions || onEnableNotifications}
             className="shrink-0 rounded-full bg-[#008069] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#006d59] dark:bg-[#00a884] dark:text-[#111b21]"
           >
-            Enable
+            Allow
           </button>
           {onDismissNotifBanner && (
             <button
               type="button"
               onClick={onDismissNotifBanner}
-              aria-label="Dismiss notification prompt"
+              aria-label="Dismiss permission prompt"
               className="shrink-0 text-[#54656f] hover:text-[#111b21] dark:text-[#aebac1] dark:hover:text-white"
             >
               <X className="h-3.5 w-3.5" />
