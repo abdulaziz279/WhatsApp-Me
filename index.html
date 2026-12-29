@@ -30,6 +30,37 @@
           }
         } catch (e) {}
 
+        // On dev/preview hosts, unregister any stale service worker left by older builds so Vite never mixes React versions
+        try {
+          var isDevHost =
+            window.location.hostname === 'localhost' ||
+            window.location.hostname === '127.0.0.1' ||
+            window.location.hostname.indexOf('ais-dev-') === 0;
+          if (isDevHost && navigator.serviceWorker && navigator.serviceWorker.controller) {
+            var cleanedKey = 'whatsapp-me-dev-sw-cleaned';
+            var shouldReload = !sessionStorage.getItem(cleanedKey);
+            sessionStorage.setItem(cleanedKey, '1');
+            var cleanTasks = [];
+            if (navigator.serviceWorker.getRegistrations) {
+              cleanTasks.push(
+                navigator.serviceWorker.getRegistrations().then(function (regs) {
+                  return Promise.all(regs.map(function (r) { return r.unregister(); }));
+                })
+              );
+            }
+            if (window.caches && caches.keys) {
+              cleanTasks.push(
+                caches.keys().then(function (keys) {
+                  return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+                })
+              );
+            }
+            Promise.all(cleanTasks).finally(function () {
+              if (shouldReload) window.location.reload();
+            });
+          }
+        } catch (e) {}
+
         // Guard against blank white screen if an asset fails to load or throws before React mounts
         function showBootError(detail) {
           var root = document.getElementById('root');

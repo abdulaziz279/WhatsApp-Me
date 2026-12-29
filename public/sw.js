@@ -1,4 +1,4 @@
-const CACHE_NAME = 'whatsapp-me-shell-v4';
+const CACHE_NAME = 'whatsapp-me-shell-v5';
 
 const SHELL_ASSETS = [
   './',
@@ -30,6 +30,26 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
+
+  // Never intercept Vite dev server modules or preview dev host assets (prevents mixed React / stale module errors)
+  const isDevHost =
+    url.hostname === 'localhost' ||
+    url.hostname === '127.0.0.1' ||
+    url.hostname.startsWith('ais-dev-');
+  const isDevPath =
+    url.pathname.includes('/node_modules/') ||
+    url.pathname.includes('/@vite/') ||
+    url.pathname.includes('/@id/') ||
+    url.pathname.includes('/@fs/') ||
+    url.pathname.includes('/@react-refresh') ||
+    url.pathname.includes('/src/') ||
+    url.searchParams.has('v') ||
+    url.searchParams.has('t');
+
+  if (isDevHost || isDevPath) {
+    return;
+  }
+
   // Bypass Firestore / Auth / Storage / Google APIs so Firebase SDK manages its own persistence
   if (
     url.hostname.includes('googleapis.com') ||

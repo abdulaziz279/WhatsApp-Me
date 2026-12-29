@@ -25,9 +25,21 @@ window.setTimeout(() => {
   }
 }, 5000);
 
-// Register relative-path service worker for offline shell caching & GitHub Pages compatibility
+// Register relative-path service worker in production (GitHub Pages & deployed PWA);
+// in dev mode, clean up any old registrations so Vite HMR/dep hashes never conflict.
 try {
-  if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.protocol === 'http:')) {
+  if (import.meta.env.DEV) {
+    if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+      void navigator.serviceWorker.getRegistrations().then((regs) =>
+        Promise.all(regs.map((r) => r.unregister()))
+      ).catch(() => undefined);
+    }
+    if ('caches' in window) {
+      void caches.keys().then((keys) =>
+        Promise.all(keys.filter((k) => k.startsWith('whatsapp-me-shell-')).map((k) => caches.delete(k)))
+      ).catch(() => undefined);
+    }
+  } else if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.protocol === 'http:')) {
     window.addEventListener('load', () => {
       navigator.serviceWorker
         .register('./sw.js', { scope: './' })

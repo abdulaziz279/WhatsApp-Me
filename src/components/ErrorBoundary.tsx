@@ -15,6 +15,38 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
 
   componentDidCatch(error: Error) {
     console.error('WhatsApp Me ErrorBoundary caught:', error);
+    const msg = error?.message || '';
+    const isStaleModuleError =
+      msg.includes("reading 'useState'") ||
+      msg.includes("reading 'useEffect'") ||
+      msg.includes("reading 'useContext'") ||
+      msg.includes('Invalid hook call') ||
+      msg.includes('Failed to fetch dynamically imported module');
+
+    if (isStaleModuleError) {
+      try {
+        const flag = 'whatsapp-me-hook-recover-attempted';
+        if (!sessionStorage.getItem(flag)) {
+          sessionStorage.setItem(flag, '1');
+          const tasks: Promise<unknown>[] = [];
+          if (navigator.serviceWorker?.getRegistrations) {
+            tasks.push(
+              navigator.serviceWorker.getRegistrations().then((regs) =>
+                Promise.all(regs.map((r) => r.unregister()))
+              )
+            );
+          }
+          if ('caches' in window) {
+            tasks.push(
+              caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+            );
+          }
+          void Promise.all(tasks).finally(() => window.location.reload());
+        }
+      } catch {
+        // Ignore storage errors and show manual Clear Cache button
+      }
+    }
   }
 
   render() {
