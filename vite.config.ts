@@ -45,18 +45,9 @@ export default defineConfig(() => {
       assetsDir: 'assets',
       target: 'es2020',
       sourcemap: false,
-      rollupOptions: {
-        output: {
-          manualChunks(id) {
-            if (id.includes('node_modules/firebase')) {
-              return 'firebase';
-            }
-            if (id.includes('node_modules/react') || id.includes('node_modules/lucide-react')) {
-              return 'vendor';
-            }
-          },
-        },
-      },
+      modulePreload: false,
+      cssCodeSplit: false,
+      chunkSizeWarningLimit: 2000,
     },
     server: {
       hmr: process.env.DISABLE_HMR !== 'true',
