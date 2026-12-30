@@ -41,6 +41,7 @@ export default defineConfig(() => {
     },
     build: {
       outDir: 'dist',
+      emptyOutDir: true,
       assetsDir: 'assets',
       target: 'es2020',
       sourcemap: false,

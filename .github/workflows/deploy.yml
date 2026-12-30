@@ -34,6 +34,8 @@ jobs:
             npm install --no-audit --no-fund || npm install --no-audit --no-fund --legacy-peer-deps
           fi
       - name: Build
+        env:
+          NODE_ENV: production
         run: npm run build
       - name: Verify built GitHub Pages bundle
         run: |

@@ -163,7 +163,12 @@
           if (root && root.getAttribute('data-booted') === '1') return;
           var reason = e && e.reason;
           var msg = reason && (reason.message || String(reason));
-          if (msg) showBootError(msg);
+          if (!msg) return;
+          var isFatalModuleError =
+            /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|ChunkLoadError/i.test(msg);
+          if (isFatalModuleError && !tryRecoverStaleAsset()) {
+            showBootError('A required app module failed to load after deployment. Tap Clear Cache & Reload.');
+          }
         });
 
         // Guard against silent boot hangs.
