@@ -1,4 +1,4 @@
-const CACHE_NAME = 'whatsapp-me-shell-v7';
+const CACHE_NAME = 'whatsapp-me-shell-v8';
 
 const SHELL_ASSETS = [
   './',

@@ -74,17 +74,25 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
                 type="button"
                 onClick={() => {
                   const tasks: Promise<unknown>[] = [];
-                  if (navigator.serviceWorker?.getRegistrations) {
-                    tasks.push(
-                      navigator.serviceWorker.getRegistrations().then((regs) =>
-                        Promise.all(regs.map((r) => r.unregister()))
-                      )
-                    );
+                  try {
+                    if (navigator.serviceWorker?.getRegistrations) {
+                      tasks.push(
+                        navigator.serviceWorker.getRegistrations().then((regs) =>
+                          Promise.all(regs.map((r) => r.unregister()))
+                        )
+                      );
+                    }
+                  } catch {
+                    // ignore
                   }
-                  if ('caches' in window) {
-                    tasks.push(
-                      caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
-                    );
+                  try {
+                    if ('caches' in window && typeof window.caches?.keys === 'function') {
+                      tasks.push(
+                        caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+                      );
+                    }
+                  } catch {
+                    // ignore
                   }
                   void Promise.all(tasks).finally(() => window.location.reload());
                 }}

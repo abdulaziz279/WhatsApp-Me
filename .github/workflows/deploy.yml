@@ -43,6 +43,8 @@ jobs:
           test -f dist/index.html
           test -f dist/404.html
           test -f dist/sw.js
+          test -f dist/manifest.webmanifest
+          test -f dist/icon.svg
           grep -q './assets/' dist/index.html
           ! grep -q 'src="/src/main.tsx"' dist/index.html
       - name: Upload artifact

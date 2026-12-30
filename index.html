@@ -92,16 +92,20 @@
           if (btn) {
             btn.onclick = function () {
               var tasks = [];
-              if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
-                tasks.push(navigator.serviceWorker.getRegistrations().then(function (regs) {
-                  return Promise.all(regs.map(function (r) { return r.unregister(); }));
-                }));
-              }
-              if (window.caches && caches.keys) {
-                tasks.push(caches.keys().then(function (keys) {
-                  return Promise.all(keys.map(function (k) { return caches.delete(k); }));
-                }));
-              }
+              try {
+                if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+                  tasks.push(navigator.serviceWorker.getRegistrations().then(function (regs) {
+                    return Promise.all(regs.map(function (r) { return r.unregister(); }));
+                  }));
+                }
+              } catch (e) {}
+              try {
+                if (window.caches && caches.keys) {
+                  tasks.push(caches.keys().then(function (keys) {
+                    return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+                  }));
+                }
+              } catch (e) {}
               Promise.all(tasks).finally(function () { location.reload(); });
             };
           }
@@ -120,16 +124,20 @@
             if (!sessionStorage.getItem(key)) {
               sessionStorage.setItem(key, '1');
               var tasks = [];
-              if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
-                tasks.push(navigator.serviceWorker.getRegistrations().then(function (regs) {
-                  return Promise.all(regs.map(function (r) { return r.unregister(); }));
-                }));
-              }
-              if (window.caches && caches.keys) {
-                tasks.push(caches.keys().then(function (keys) {
-                  return Promise.all(keys.map(function (k) { return caches.delete(k); }));
-                }));
-              }
+              try {
+                if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+                  tasks.push(navigator.serviceWorker.getRegistrations().then(function (regs) {
+                    return Promise.all(regs.map(function (r) { return r.unregister(); }));
+                  }));
+                }
+              } catch (e) {}
+              try {
+                if (window.caches && caches.keys) {
+                  tasks.push(caches.keys().then(function (keys) {
+                    return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+                  }));
+                }
+              } catch (e) {}
               Promise.all(tasks).finally(function () { location.reload(); });
               return true;
             }
@@ -147,7 +155,8 @@
               return;
             }
             if (!tryRecoverStaleAsset()) {
-              showBootError('A required app file failed to load. If this site was just redeployed, tap Clear Cache & Reload.');
+              var failedSrc = target.getAttribute('src') || 'app script';
+              showBootError('A required app file failed to load (' + failedSrc + '). If this site was just redeployed, tap Clear Cache & Reload.');
             }
           } else if (target && target.tagName === 'LINK' && target.getAttribute('rel') === 'modulepreload') {
             if (!tryRecoverStaleAsset()) {

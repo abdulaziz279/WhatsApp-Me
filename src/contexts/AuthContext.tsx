@@ -270,7 +270,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             privacyLastSeen: 'everyone',
             privacyPhoto: 'everyone',
             privacyReadReceipts: true,
-            theme: (localStorage.getItem('chatflow-theme') as 'light' | 'dark' | 'system') || 'system',
+            theme: (() => {
+              try {
+                return (localStorage.getItem('chatflow-theme') as 'light' | 'dark' | 'system') || 'system';
+              } catch {
+                return 'system' as const;
+              }
+            })(),
             enterToSend: true,
             soundEnabled: true,
             blockedUsers: [],
