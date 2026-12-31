@@ -49,7 +49,7 @@ export function ProfileSetupView() {
         displayName: cleanName,
         photoURL: skip ? photoURL || user?.photoURL || '' : photoURL,
         about: about.trim() || 'Hey there! I am using WhatsApp Me.',
-        phoneNumber: pendingRegistrationPhone || profile?.phoneNumber || undefined,
+        phoneNumber: pendingRegistrationPhone || user?.phoneNumber || profile?.phoneNumber || undefined,
       });
     } catch {
       setError('Could not save your profile right now. Please try again.');

@@ -64,6 +64,7 @@ import {
   saveLocalBlob,
 } from '../lib/offlineDb';
 import {
+  formatDuration,
   generateId,
   getDirectChatId,
   playCallTone,
@@ -76,6 +77,12 @@ import {
 import {
   acceptIncomingCall,
   getUserMediaSafe,
+  markCallRinging,
+  requestVideoUpgrade,
+  respondVideoUpgrade,
+  sendCallReaction,
+  setCallHandRaised,
+  setCallHoldState,
   startOutgoingCall,
   updateCallStatus,
   type ActiveCallController,
@@ -179,6 +186,9 @@ export function ChatApp() {
   const [callDuration, setCallDuration] = useState(0);
   const [callConnectionState, setCallConnectionState] = useState<RTCPeerConnectionState | null>(null);
   const [callNotice, setCallNotice] = useState<string | null>(null);
+  const [callMinimized, setCallMinimized] = useState(false);
+  const [ringerSilenced, setRingerSilenced] = useState(false);
+  const [pendingCallLink, setPendingCallLink] = useState<{ targetUid: string; type: 'audio' | 'video' } | null>(null);
   const [unreadByChat, setUnreadByChat] = useState<Record<string, number>>({});
   const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
     typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
@@ -227,6 +237,10 @@ export function ChatApp() {
   const hangupTonePlayedForRef = useRef<string | null>(null);
   const teardownCallRef = useRef<(playHangupTone?: boolean) => void>(() => undefined);
   const callDurationRef = useRef(0);
+  const outgoingTimeoutRef = useRef<number | null>(null);
+  const reactionSeqRef = useRef(0);
+  const ringingAckedIdsRef = useRef<Set<string>>(new Set());
+  const loggedCallEndedIdsRef = useRef<Set<string>>(new Set());
   const prevMsgCountRef = useRef(0);
   const flushingRef = useRef(false);
   const notifiedMsgIdsRef = useRef<Set<string>>(new Set());
@@ -414,6 +428,15 @@ export function ChatApp() {
         setInviteError('Could not load group invite details. Check your connection and try again.');
       }
     };
+    const handleCallLinkHash = (hash: string) => {
+      const m = hash.match(/^#\/call\/(audio|video)\/([a-zA-Z0-9_-]+)/);
+      if (!m || !m[1] || !m[2]) return false;
+      if (m[2] !== currentUid) {
+        setPendingCallLink({ type: m[1] as 'audio' | 'video', targetUid: m[2] });
+        setTab('calls');
+      }
+      return true;
+    };
     const onHashChange = () => {
       const m = window.location.hash.match(/^#\/chat\/([a-zA-Z0-9_-]+)/);
       if (m && m[1]) {
@@ -422,12 +445,15 @@ export function ChatApp() {
         setShowInfoDrawer(false);
         return;
       }
+      if (handleCallLinkHash(window.location.hash)) return;
       if (window.location.hash.startsWith('#/join-group/')) {
         void handleInviteHash(window.location.hash);
       }
     };
     if (window.location.hash.startsWith('#/join-group/')) {
       void handleInviteHash(window.location.hash);
+    } else if (window.location.hash.startsWith('#/call/')) {
+      handleCallLinkHash(window.location.hash);
     }
     navigator.serviceWorker?.addEventListener('message', onSwMessage);
     window.addEventListener('hashchange', onHashChange);
@@ -435,7 +461,7 @@ export function ChatApp() {
       navigator.serviceWorker?.removeEventListener('message', onSwMessage);
       window.removeEventListener('hashchange', onHashChange);
     };
-  }, []);
+  }, [currentUid]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -549,6 +575,11 @@ export function ChatApp() {
           if (ageMs < 60000) {
             setIncomingCall(ringing);
             setCallMode((curr) => (curr === 'active' || curr === 'outgoing' ? curr : 'incoming'));
+            // Tell caller our device is actually ringing (Calling... -> Ringing...)
+            if (!ringing.calleeRinging && !ringingAckedIdsRef.current.has(ringing.id)) {
+              ringingAckedIdsRef.current.add(ringing.id);
+              void markCallRinging(ringing.id);
+            }
             if (!notifiedCallIdsRef.current.has(ringing.id)) {
               notifiedCallIdsRef.current.add(ringing.id);
               if (document.hidden || document.visibilityState === 'hidden') {
@@ -573,7 +604,7 @@ export function ChatApp() {
 
   // Ringtone lifecycle for incoming call
   useEffect(() => {
-    if (callMode === 'incoming' && incomingCall) {
+    if (callMode === 'incoming' && incomingCall && !ringerSilenced) {
       if (profile?.soundEnabled !== false) {
         stopRingtoneRef.current = startRingtone();
       }
@@ -582,7 +613,11 @@ export function ChatApp() {
         stopRingtoneRef.current = null;
       };
     }
-  }, [callMode, incomingCall, profile?.soundEnabled]);
+    if (ringerSilenced) {
+      stopRingtoneRef.current?.();
+      stopRingtoneRef.current = null;
+    }
+  }, [callMode, incomingCall, profile?.soundEnabled, ringerSilenced]);
 
   // Ringback tone lifecycle for outgoing call
   useEffect(() => {
@@ -1794,6 +1829,10 @@ export function ChatApp() {
     stopRingtoneRef.current = null;
     stopOutgoingRingtoneRef.current?.();
     stopOutgoingRingtoneRef.current = null;
+    if (outgoingTimeoutRef.current) {
+      window.clearTimeout(outgoingTimeoutRef.current);
+      outgoingTimeoutRef.current = null;
+    }
     if (
       playHangupTone &&
       soundEnabledRef.current &&
@@ -1817,11 +1856,33 @@ export function ChatApp() {
     setCallDuration(0);
     setCallConnectionState(null);
     setCallNotice(null);
+    setCallMinimized(false);
+    setRingerSilenced(false);
   }, []);
 
   useEffect(() => {
     teardownCallRef.current = teardownCall;
   }, [teardownCall]);
+
+  const recordCallEventInChat = useCallback(
+    async (call: CallSession | null, outcome: 'ended' | 'missed' | 'declined', durationSec: number) => {
+      if (!call || !call.id || loggedCallEndedIdsRef.current.has(call.id)) return;
+      loggedCallEndedIdsRef.current.add(call.id);
+      const otherUid = call.callerId === currentUid ? call.receiverId : call.callerId;
+      const targetChatId = call.chatId || getDirectChatId(currentUid, otherUid);
+      const existing = chatsRef.current.find((c) => c.id === targetChatId);
+      if (!existing) return;
+      const kindLabel = call.type === 'video' ? 'Video call' : 'Voice call';
+      const label =
+        outcome === 'ended' && durationSec > 0
+          ? `${kindLabel} · ${formatDuration(durationSec)}`
+          : outcome === 'declined'
+          ? `Declined ${call.type === 'video' ? 'video' : 'voice'} call`
+          : `Missed ${call.type === 'video' ? 'video' : 'voice'} call`;
+      await postSystemMessage(targetChatId, label);
+    },
+    [currentUid, postSystemMessage]
+  );
 
   const handleStartCall = useCallback(
     async (targetUid: string, type: 'audio' | 'video', chatId = '') => {
@@ -1830,9 +1891,16 @@ export function ChatApp() {
         showToast('Contact is unavailable right now.');
         return;
       }
+      if (callControllerRef.current) {
+        showToast('You are already in a call.');
+        return;
+      }
+      const resolvedChatId = chatId || getDirectChatId(currentUid, targetUid);
       hangupTonePlayedForRef.current = null;
       connectedTonePlayedForRef.current = null;
       setCallNotice(null);
+      setCallMinimized(false);
+      setRingerSilenced(false);
       setCallConnectionState('new');
       const { stream, error } = await getUserMediaSafe(type);
       if (error) setCallNotice(error);
@@ -1842,14 +1910,19 @@ export function ChatApp() {
       const controller = await startOutgoingCall({
         caller: { uid: currentUid, displayName: currentName, photoURL: currentPhoto },
         receiver,
-        chatId,
+        chatId: resolvedChatId,
         type,
         localStream: stream,
         onRemoteStream: (rs) => setRemoteStream(rs),
+        onLocalStreamChanged: (ls) => setLocalStream(ls),
         onConnectionState: (st) => setCallConnectionState(st),
         onCallUpdate: (callData) => {
           setActiveCall(callData);
           if (callData.status === 'accepted') {
+            if (outgoingTimeoutRef.current) {
+              window.clearTimeout(outgoingTimeoutRef.current);
+              outgoingTimeoutRef.current = null;
+            }
             stopOutgoingRingtoneRef.current?.();
             stopOutgoingRingtoneRef.current = null;
             if (soundEnabledRef.current && connectedTonePlayedForRef.current !== callData.id) {
@@ -1861,15 +1934,41 @@ export function ChatApp() {
               callDurationTimerRef.current = window.setInterval(() => setCallDuration((s) => s + 1), 1000);
             }
           } else if (['declined', 'ended', 'missed'].includes(callData.status)) {
+            if (callData.status === 'declined') showToast(`${receiver.displayName} declined the call.`);
             teardownCall(true);
           }
         },
       });
       callControllerRef.current = controller;
       activeCallIdRef.current = controller.callId;
+      reactionSeqRef.current = 0;
+
+      // WhatsApp 45-second no-answer auto-timeout
+      outgoingTimeoutRef.current = window.setTimeout(() => {
+        if (activeCallIdRef.current === controller.callId && callDurationRef.current === 0) {
+          void updateCallStatus(controller.callId, 'missed', 0);
+          void recordCallEventInChat(
+            {
+              id: controller.callId,
+              chatId: resolvedChatId,
+              callerId: currentUid,
+              receiverId: receiver.uid,
+              participantIds: [currentUid, receiver.uid],
+              type,
+              status: 'missed',
+              durationSeconds: 0,
+            },
+            'missed',
+            0
+          );
+          showToast('No answer');
+          teardownCall(true);
+        }
+      }, 45000);
+
       setActiveCall({
         id: controller.callId,
-        chatId,
+        chatId: resolvedChatId,
         callerId: currentUid,
         callerName: currentName,
         callerPhoto: currentPhoto,
@@ -1879,10 +1978,11 @@ export function ChatApp() {
         participantIds: [currentUid, receiver.uid],
         type,
         status: 'ringing',
+        calleeRinging: false,
         durationSeconds: 0,
       });
     },
-    [publicUsers, currentUid, currentName, currentPhoto, teardownCall, showToast]
+    [publicUsers, currentUid, currentName, currentPhoto, teardownCall, showToast, recordCallEventInChat]
   );
 
   const handleAcceptCall = useCallback(async () => {
@@ -1890,7 +1990,10 @@ export function ChatApp() {
     stopRingtoneRef.current?.();
     stopRingtoneRef.current = null;
     hangupTonePlayedForRef.current = null;
+    setRingerSilenced(false);
+    setCallMinimized(false);
     activeCallIdRef.current = incomingCall.id;
+    reactionSeqRef.current = incomingCall.lastReaction?.seq || 0;
     if (soundEnabledRef.current && connectedTonePlayedForRef.current !== incomingCall.id) {
       connectedTonePlayedForRef.current = incomingCall.id;
       playCallTone('connect');
@@ -1905,8 +2008,10 @@ export function ChatApp() {
 
     const controller = await acceptIncomingCall({
       call: incomingCall,
+      myUid: currentUid,
       localStream: stream,
       onRemoteStream: (rs) => setRemoteStream(rs),
+      onLocalStreamChanged: (ls) => setLocalStream(ls),
       onConnectionState: (st) => setCallConnectionState(st),
       onCallUpdate: (callData) => {
         setActiveCall(callData);
@@ -1916,7 +2021,7 @@ export function ChatApp() {
       },
     });
     callControllerRef.current = controller;
-  }, [incomingCall, teardownCall]);
+  }, [incomingCall, currentUid, teardownCall]);
 
   const handleDeclineCall = useCallback(async () => {
     stopRingtoneRef.current?.();
@@ -1924,19 +2029,188 @@ export function ChatApp() {
     if (incomingCall) {
       activeCallIdRef.current = incomingCall.id;
       await updateCallStatus(incomingCall.id, 'declined', 0);
+      await recordCallEventInChat(incomingCall, 'declined', 0);
     }
     teardownCall(true);
-  }, [incomingCall, teardownCall]);
+  }, [incomingCall, teardownCall, recordCallEventInChat]);
+
+  const handleQuickReplyDecline = useCallback(
+    async (text: string) => {
+      const targetCall = incomingCall;
+      if (!targetCall) return;
+      stopRingtoneRef.current?.();
+      stopRingtoneRef.current = null;
+      activeCallIdRef.current = targetCall.id;
+      await updateCallStatus(targetCall.id, 'declined', 0);
+      teardownCall(true);
+
+      const chatId = targetCall.chatId || getDirectChatId(currentUid, targetCall.callerId);
+      let targetChat = chatsRef.current.find((c) => c.id === chatId);
+      if (!targetChat) {
+        const newChatData = {
+          id: chatId,
+          type: 'direct' as const,
+          name: '',
+          description: '',
+          photoURL: '',
+          participantIds: [currentUid, targetCall.callerId],
+          adminIds: [currentUid],
+          createdBy: currentUid,
+          lastMessageText: '',
+          lastMessageType: '' as const,
+          lastMessageSenderId: '',
+          disappearingSeconds: prefs.defaultDisappearingSeconds,
+          wallpaper: prefs.defaultWallpaper || 'doodle',
+        };
+        try {
+          await setDoc(doc(db, 'chats', chatId), {
+            ...newChatData,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          targetChat = newChatData;
+        } catch {
+          showToast('Call declined');
+          return;
+        }
+      }
+      if (!targetChat) return;
+      await dispatchMessage(targetChat, {
+        id: generateId('msg'),
+        chatId,
+        senderId: currentUid,
+        senderName: currentName,
+        type: 'text',
+        text: text.slice(0, LIMITS.MESSAGE_TEXT_MAX),
+        readBy: [currentUid],
+        deliveredTo: [currentUid],
+      });
+      setSelectedChatId(chatId);
+      setTab('chats');
+      showToast('Replied and declined call');
+    },
+    [incomingCall, currentUid, currentName, prefs.defaultDisappearingSeconds, prefs.defaultWallpaper, dispatchMessage, teardownCall, showToast]
+  );
 
   const handleEndCall = useCallback(async () => {
-    const id = activeCall?.id || callControllerRef.current?.callId;
+    const endingDoc = activeCall;
+    const id = endingDoc?.id || callControllerRef.current?.callId;
     const finalDur = callDurationRef.current;
+    const outcome = finalDur > 0 ? 'ended' : 'missed';
     if (id) {
       activeCallIdRef.current = id;
-      await updateCallStatus(id, finalDur > 0 ? 'ended' : 'missed', finalDur);
+      await updateCallStatus(id, outcome, finalDur);
+      if (endingDoc) {
+        await recordCallEventInChat(endingDoc, outcome, finalDur);
+      }
     }
     teardownCall(true);
-  }, [activeCall, teardownCall]);
+  }, [activeCall, teardownCall, recordCallEventInChat]);
+
+  const handleOpenCallChat = useCallback(async () => {
+    const c = callMode === 'incoming' ? incomingCall : activeCall;
+    if (!c) return;
+    const otherUid = c.callerId === currentUid ? c.receiverId : c.callerId;
+    if (callMode === 'active') setCallMinimized(true);
+    await handleStartDirectChat(otherUid);
+  }, [callMode, incomingCall, activeCall, currentUid, handleStartDirectChat]);
+
+  const handleCopyActiveCallLink = useCallback(async () => {
+    const c = activeCall || incomingCall;
+    const linkType = c?.type || 'video';
+    const base = typeof window !== 'undefined' ? window.location.href.split('#')[0] : '';
+    const link = `${base}#/call/${linkType}/${currentUid}`;
+    try {
+      await navigator.clipboard.writeText(link);
+      showToast('Call link copied');
+    } catch {
+      showToast('Could not copy call link');
+    }
+  }, [activeCall, incomingCall, currentUid, showToast]);
+
+  const handledUpgradeAtRef = useRef<number>(0);
+
+  const handleRequestVideoUpgrade = useCallback(async () => {
+    const c = activeCall;
+    if (!c || c.type === 'video' || !callControllerRef.current) return;
+    await requestVideoUpgrade(c.id, currentUid);
+    showToast('Asked to switch to video call');
+  }, [activeCall, currentUid, showToast]);
+
+  const handleRespondVideoUpgrade = useCallback(
+    async (accept: boolean) => {
+      const c = activeCall;
+      if (!c) return;
+      const fromId = c.videoUpgradeRequest?.fromId || '';
+      if (!accept) {
+        await respondVideoUpgrade(c.id, fromId, 'declined');
+        return;
+      }
+      if (callControllerRef.current) {
+        const res = await callControllerRef.current.attachLocalVideoTrack();
+        if (!res.ok) {
+          showToast(res.error || 'Camera permission denied.');
+          await respondVideoUpgrade(c.id, fromId, 'declined');
+          return;
+        }
+      }
+      await respondVideoUpgrade(c.id, fromId, 'accepted');
+      showToast('Switched to video call');
+    },
+    [activeCall, showToast]
+  );
+
+  // When the peer accepts or declines our voice->video switch request, complete SDP renegotiation cleanly once
+  useEffect(() => {
+    const req = activeCall?.videoUpgradeRequest;
+    if (!req || req.fromId !== currentUid || !activeCall || req.at <= handledUpgradeAtRef.current) return;
+    if (req.status === 'accepted') {
+      handledUpgradeAtRef.current = req.at;
+      if (callControllerRef.current) {
+        void callControllerRef.current.upgradeToVideo(currentUid).then((res) => {
+          if (!res.ok) showToast(res.error || 'Could not start camera.');
+        });
+      }
+    } else if (req.status === 'declined') {
+      handledUpgradeAtRef.current = req.at;
+      showToast('Video switch declined');
+    }
+  }, [activeCall, currentUid, showToast]);
+
+  const handleToggleCallHold = useCallback(
+    async (nextHold: boolean) => {
+      const c = activeCall;
+      if (!c) return;
+      callControllerRef.current?.setHold(nextHold);
+      await setCallHoldState(c.id, c.onHoldBy, currentUid, nextHold);
+    },
+    [activeCall, currentUid]
+  );
+
+  const handleToggleHandRaise = useCallback(
+    async (nextRaised: boolean) => {
+      const c = activeCall;
+      if (!c) return;
+      await setCallHandRaised(c.id, c.handRaisedBy, currentUid, nextRaised);
+    },
+    [activeCall, currentUid]
+  );
+
+  const handleSendCallReaction = useCallback(
+    async (emoji: string) => {
+      const c = activeCall;
+      if (!c) return;
+      reactionSeqRef.current = Math.max(reactionSeqRef.current, c.lastReaction?.seq || 0) + 1;
+      await sendCallReaction(c.id, emoji, currentUid, currentName, reactionSeqRef.current);
+    },
+    [activeCall, currentUid, currentName]
+  );
+
+  const handleClearCallLog = useCallback(async () => {
+    const toDelete = [...calls];
+    await Promise.all(toDelete.map((c) => deleteDoc(doc(db, 'calls', c.id)).catch(() => undefined)));
+    showToast('Call log cleared');
+  }, [calls, showToast]);
 
   // Status handlers
   const handlePostTextStatus = async (text: string, bgColor: string) => {
@@ -2402,6 +2676,8 @@ export function ChatApp() {
             currentUid={currentUid}
             onCallBack={(targetUid, callType) => void handleStartCall(targetUid, callType)}
             onDeleteCall={(id) => void deleteDoc(doc(db, 'calls', id)).catch(() => undefined)}
+            onClearCallLog={() => void handleClearCallLog()}
+            onNotify={showToast}
           />
         )}
 
@@ -2571,22 +2847,84 @@ export function ChatApp() {
         />
       )}
 
+      {pendingCallLink && (
+        <div className="fixed inset-0 z-[105] flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-xs rounded-2xl bg-white p-6 text-center shadow-xl dark:bg-[#202c33]">
+            <div className="mx-auto flex justify-center">
+              <Avatar
+                src={publicUsers[pendingCallLink.targetUid]?.photoURL}
+                name={publicUsers[pendingCallLink.targetUid]?.displayName || 'Contact'}
+                size="lg"
+              />
+            </div>
+            <p className="mt-3 text-xs font-medium uppercase tracking-wide text-[#008069] dark:text-[#00a884]">
+              {pendingCallLink.type === 'video' ? 'Video call link' : 'Voice call link'}
+            </p>
+            <h3 className="mt-1 text-base font-semibold">
+              {publicUsers[pendingCallLink.targetUid]?.displayName || 'Contact'}
+            </h3>
+            <div className="mt-5 flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingCallLink(null);
+                  if (window.location.hash.startsWith('#/call/')) window.location.hash = '';
+                }}
+                className="flex-1 rounded-lg border border-black/15 py-2 text-xs font-semibold hover:bg-black/5 dark:border-white/15 dark:hover:bg-white/10"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = pendingCallLink;
+                  setPendingCallLink(null);
+                  if (window.location.hash.startsWith('#/call/')) window.location.hash = '';
+                  void handleStartCall(target.targetUid, target.type);
+                }}
+                className="flex-1 rounded-lg bg-[#008069] py-2 text-xs font-semibold text-white hover:bg-[#006d59] dark:bg-[#00a884] dark:text-[#111b21]"
+              >
+                Join call
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {activeCallDoc && callMode && (
         <CallOverlay
           call={activeCallDoc}
+          currentUid={currentUid}
           mode={callMode}
+          pc={callControllerRef.current?.pc ?? null}
           localStream={localStream}
           remoteStream={remoteStream}
           durationSec={callDuration}
           connectionState={callConnectionState}
           notice={callNotice}
+          ringerSilenced={ringerSilenced}
+          minimized={callMinimized}
+          onMinimizedChange={setCallMinimized}
           onAccept={() => void handleAcceptCall()}
           onDecline={() => void handleDeclineCall()}
+          onQuickReplyDecline={(txt) => void handleQuickReplyDecline(txt)}
+          onSilenceRinger={() => setRingerSilenced((v) => !v)}
+          onRemindLater={() => {
+            showToast('Reminder set — call declined for now.');
+            void handleDeclineCall();
+          }}
           onEnd={() => void handleEndCall()}
+          onOpenChat={() => void handleOpenCallChat()}
+          onCopyCallLink={() => void handleCopyActiveCallLink()}
           onToggleMute={() => callControllerRef.current?.toggleMute() ?? true}
           onToggleCamera={() => callControllerRef.current?.toggleCamera() ?? true}
           onSwitchCamera={async () => await callControllerRef.current?.switchCamera()}
-          onToggleScreenShare={async () => (await callControllerRef.current?.toggleScreenShare()) ?? false}
+          onToggleScreenShare={async () => await callControllerRef.current?.toggleScreenShare()}
+          onRequestVideoUpgrade={() => void handleRequestVideoUpgrade()}
+          onRespondVideoUpgrade={(accept) => void handleRespondVideoUpgrade(accept)}
+          onToggleHold={(nextHold) => void handleToggleCallHold(nextHold)}
+          onToggleHandRaise={(nextRaised) => void handleToggleHandRaise(nextRaised)}
+          onSendReaction={(emoji) => void handleSendCallReaction(emoji)}
         />
       )}
 

@@ -3,10 +3,11 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { ChatApp } from './components/ChatApp';
 import { ProfileSetupView } from './components/ProfileSetupView';
 import { SignInView } from './components/SignInView';
+import { VerifyEmailView } from './components/VerifyEmailView';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 
 function AppShell() {
-  const { authReady, user, needsProfileSetup } = useAuth();
+  const { authReady, user, needsEmailVerification, needsProfileSetup } = useAuth();
 
   if (!authReady) {
     return (
@@ -20,6 +21,7 @@ function AppShell() {
   }
 
   if (!user) return <SignInView />;
+  if (needsEmailVerification) return <VerifyEmailView />;
   if (needsProfileSetup) return <ProfileSetupView />;
   return <ChatApp key={user.uid} />;
 }

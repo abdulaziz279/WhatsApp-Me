@@ -63,6 +63,35 @@ export interface FetchGoogleContactsResult {
   gmailOtherCount: number;
 }
 
+async function classifyPeopleApiError(res: Response): Promise<Error> {
+  if (res.status === 401) {
+    return new Error('AUTH_REQUIRED');
+  }
+  let raw = '';
+  try {
+    const body = (await res.json()) as {
+      error?: { message?: string; status?: string; errors?: Array<{ reason?: string }> };
+    };
+    raw = [
+      body?.error?.status || '',
+      body?.error?.message || '',
+      ...(body?.error?.errors || []).map((e) => e.reason || ''),
+    ].join(' ');
+  } catch {
+    // ignore JSON parse issues
+  }
+  if (res.status === 403) {
+    if (/SERVICE_DISABLED|accessNotConfigured|has not been used in project|is disabled/i.test(raw)) {
+      return new Error('API_DISABLED');
+    }
+    if (/INSUFFICIENT|insufficientPermissions|ACCESS_TOKEN_SCOPE_INSUFFICIENT|scope/i.test(raw)) {
+      return new Error('SCOPE_MISSING');
+    }
+    return new Error('SCOPE_MISSING');
+  }
+  return new Error(`Google Contacts request failed (${res.status})`);
+}
+
 export async function fetchAllGoogleAndGmailContacts(
   accessToken: string
 ): Promise<FetchGoogleContactsResult> {
@@ -83,11 +112,8 @@ export async function fetchAllGoogleAndGmailContacts(
     const res = await fetch(`https://people.googleapis.com/v1/people/me/connections?${params.toString()}`, {
       headers,
     });
-    if (res.status === 401 || res.status === 403) {
-      throw new Error('AUTH_REQUIRED');
-    }
     if (!res.ok) {
-      throw new Error(`Google Contacts request failed (${res.status})`);
+      throw await classifyPeopleApiError(res);
     }
     const data = (await res.json()) as { connections?: PeoplePerson[]; nextPageToken?: string };
     for (const person of data.connections || []) {

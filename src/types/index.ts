@@ -199,6 +199,21 @@ export interface CallSession {
   status: 'ringing' | 'accepted' | 'declined' | 'ended' | 'missed';
   offer?: { type: string; sdp: string } | null;
   answer?: { type: string; sdp: string } | null;
+  calleeRinging?: boolean;
+  renegotiateBy?: string | null;
+  videoUpgradeRequest?: {
+    fromId: string;
+    status: 'pending' | 'accepted' | 'declined';
+    at: number;
+  } | null;
+  onHoldBy?: string[];
+  handRaisedBy?: string[];
+  lastReaction?: {
+    emoji: string;
+    senderId: string;
+    senderName: string;
+    seq: number;
+  } | null;
   durationSeconds: number;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;

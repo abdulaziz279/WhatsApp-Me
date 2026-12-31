@@ -14,7 +14,12 @@ service cloud.firestore {
     }
 
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        (request.auth.token.firebase.sign_in_provider == 'phone'
+          && request.auth.token.phone_number is string
+          && request.auth.token.phone_number.size() >= 6)
+      );
     }
 
     function isOwner(userId) {
@@ -250,6 +255,8 @@ service cloud.firestore {
           'id', 'chatId', 'callerId', 'callerName', 'callerPhoto',
           'receiverId', 'receiverName', 'receiverPhoto',
           'participantIds', 'type', 'status', 'offer', 'answer',
+          'calleeRinging', 'renegotiateBy', 'videoUpgradeRequest',
+          'onHoldBy', 'handRaisedBy', 'lastReaction',
           'durationSeconds', 'createdAt', 'updatedAt'
         ])
         && data.id == callId
@@ -265,6 +272,25 @@ service cloud.firestore {
         && data.status in ['ringing', 'accepted', 'declined', 'ended', 'missed']
         && (!('offer' in data) || data.offer == null || data.offer is map)
         && (!('answer' in data) || data.answer == null || data.answer is map)
+        && isOptBool(data, 'calleeRinging')
+        && (!('renegotiateBy' in data) || data.renegotiateBy == null || (data.renegotiateBy is string && data.renegotiateBy.size() <= 128))
+        && (!('videoUpgradeRequest' in data) || data.videoUpgradeRequest == null || (
+          data.videoUpgradeRequest is map
+          && data.videoUpgradeRequest.keys().hasOnly(['fromId', 'status', 'at'])
+          && data.videoUpgradeRequest.fromId is string && data.videoUpgradeRequest.fromId.size() <= 128
+          && data.videoUpgradeRequest.status in ['pending', 'accepted', 'declined']
+          && data.videoUpgradeRequest.at is number
+        ))
+        && isOptStringList(data, 'onHoldBy', 10)
+        && isOptStringList(data, 'handRaisedBy', 10)
+        && (!('lastReaction' in data) || data.lastReaction == null || (
+          data.lastReaction is map
+          && data.lastReaction.keys().hasOnly(['emoji', 'senderId', 'senderName', 'seq'])
+          && data.lastReaction.emoji is string && data.lastReaction.emoji.size() >= 1 && data.lastReaction.emoji.size() <= 16
+          && data.lastReaction.senderId is string && data.lastReaction.senderId.size() <= 128
+          && data.lastReaction.senderName is string && data.lastReaction.senderName.size() <= 80
+          && data.lastReaction.seq is number
+        ))
         && data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 86400
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -572,7 +598,9 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && !(existing().status in ['ended', 'declined', 'missed'])
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'status', 'offer', 'answer', 'durationSeconds', 'updatedAt'
+          'type', 'status', 'offer', 'answer', 'durationSeconds',
+          'calleeRinging', 'renegotiateBy', 'videoUpgradeRequest',
+          'onHoldBy', 'handRaisedBy', 'lastReaction', 'updatedAt'
         ]);
       allow delete: if isValidId(callId) && isVerifiedUser() && request.auth.uid in existing().participantIds;
 

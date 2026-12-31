@@ -218,26 +218,43 @@ export function NewChatModal({
     setSyncingContacts(true);
     setLookupStatus('Connecting to Google & Gmail contacts...');
     try {
-      let token = await connectGoogleContacts();
-      if (!token) {
+      let authRes = await connectGoogleContacts();
+      if (!authRes.token) {
         setSyncingContacts(false);
-        setLookupStatus('Permission was cancelled or popup blocked. Allow popups to sync Gmail contacts.');
+        setLookupStatus(
+          authRes.cancelled
+            ? 'Google Contacts access was cancelled.'
+            : authRes.error || 'Could not connect Google Contacts. Allow popups and try again.'
+        );
         return;
       }
 
       let res;
       try {
-        res = await fetchAllGoogleAndGmailContacts(token);
+        res = await fetchAllGoogleAndGmailContacts(authRes.token);
       } catch (err) {
         if (err instanceof Error && err.message === 'AUTH_REQUIRED') {
           clearGoogleContactsToken();
-          token = await connectGoogleContacts();
-          if (!token) {
+          authRes = await connectGoogleContacts();
+          if (!authRes.token) {
             setSyncingContacts(false);
-            setLookupStatus('Please grant Google Contacts access to sync Gmail contacts.');
+            setLookupStatus(
+              authRes.cancelled
+                ? 'Google Contacts reconnection was cancelled.'
+                : authRes.error || 'Please grant Google Contacts access to sync Gmail contacts.'
+            );
             return;
           }
-          res = await fetchAllGoogleAndGmailContacts(token);
+          res = await fetchAllGoogleAndGmailContacts(authRes.token);
+        } else if (err instanceof Error && err.message === 'SCOPE_MISSING') {
+          clearGoogleContactsToken();
+          setSyncingContacts(false);
+          setLookupStatus('Google Contacts permission was not checked. Tap Gmail contacts again and check the box allowing Contacts access, or import a VCF/CSV file.');
+          return;
+        } else if (err instanceof Error && err.message === 'API_DISABLED') {
+          setSyncingContacts(false);
+          setLookupStatus('Google People API is not enabled in the Google Cloud project yet. Enable it in Google Cloud Console or import contacts via VCF/CSV.');
+          return;
         } else {
           throw err;
         }
@@ -255,7 +272,13 @@ export function NewChatModal({
       );
     } catch (err) {
       setSyncingContacts(false);
-      setLookupStatus(err instanceof Error ? err.message : 'Unable to sync Google contacts right now.');
+      if (err instanceof Error && err.message === 'SCOPE_MISSING') {
+        setLookupStatus('Please check the Google Contacts permission box when prompted, then try again.');
+      } else if (err instanceof Error && err.message === 'API_DISABLED') {
+        setLookupStatus('Google People API is not enabled in the Google Cloud project yet. You can still import contacts via VCF/CSV.');
+      } else {
+        setLookupStatus(err instanceof Error ? err.message : 'Unable to sync Google contacts right now.');
+      }
     }
   };
 

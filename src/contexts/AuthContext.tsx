@@ -1,10 +1,18 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
+  createUserWithEmailAndPassword,
   GoogleAuthProvider,
   onAuthStateChanged,
   reauthenticateWithPopup,
+  RecaptchaVerifier,
+  reload,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPhoneNumber,
   signInWithPopup,
   signOut as firebaseSignOut,
+  type ConfirmationResult,
   type User,
 } from 'firebase/auth';
 import { deleteDoc, doc, getDoc, onSnapshot, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
@@ -30,6 +38,7 @@ interface AuthContextValue {
   isSwitchingAccount: boolean;
   savedAccounts: SavedAccount[];
   hasGoogleContactsToken: boolean;
+  needsEmailVerification: boolean;
   needsProfileSetup: boolean;
   pendingRegistrationPhone: string;
   clearAuthError: () => void;
@@ -41,8 +50,16 @@ interface AuthContextValue {
     about?: string;
     phoneNumber?: string;
   }) => Promise<void>;
+  sendPhoneOtp: (e164Phone: string, recaptchaContainerId: string) => Promise<{ ok: boolean; error?: string }>;
+  verifyPhoneOtp: (code: string) => Promise<{ ok: boolean; error?: string }>;
+  cancelPhoneOtp: () => void;
+  registerWithEmail: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  signInWithEmail: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  resendEmailVerification: () => Promise<{ ok: boolean; error?: string }>;
+  checkEmailVerified: () => Promise<boolean>;
+  sendPasswordReset: (email: string) => Promise<{ ok: boolean; error?: string }>;
   signInWithGoogle: (loginHintEmail?: string, opts?: { isRegistration?: boolean }) => Promise<void>;
-  connectGoogleContacts: () => Promise<string | null>;
+  connectGoogleContacts: () => Promise<{ token: string | null; error?: string | null; cancelled?: boolean }>;
   clearGoogleContactsToken: () => void;
   switchAccount: (email?: string) => Promise<void>;
   removeSavedAccount: (uid: string) => void;
@@ -90,7 +107,7 @@ function applyTheme(theme?: 'light' | 'dark' | 'system') {
   document.documentElement.classList.toggle('dark', shouldDark);
 }
 
-function formatGoogleAuthError(err: unknown): string | null {
+function formatGoogleAuthError(err: unknown, activeEmail?: string | null): string | null {
   const code = (err as { code?: string })?.code || '';
   if (
     code === 'auth/popup-closed-by-user' ||
@@ -98,26 +115,82 @@ function formatGoogleAuthError(err: unknown): string | null {
   ) {
     return null;
   }
+  const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
   switch (code) {
     case 'auth/popup-blocked':
       return 'Sign-in popup was blocked by your browser. Allow popups for this site and try again.';
     case 'auth/unauthorized-domain':
-      return 'This domain is not yet authorized in Firebase Authentication settings.';
+      return `The domain "${host}" is not authorized yet. Add it in Firebase Console → Authentication → Settings → Authorized domains.`;
     case 'auth/network-request-failed':
       return 'Network connection interrupted during Google verification. Check your internet and try again.';
     case 'auth/operation-not-allowed':
-      return 'Google Sign-In is not enabled in the Firebase console yet.';
+      return 'Google Sign-In is not enabled in Firebase Authentication yet.';
+    case 'auth/operation-not-supported-in-this-environment':
+      return 'Google sign-in popup is not supported in this browser window. Open the app in Chrome, Safari, or Edge and try again.';
     case 'auth/web-storage-unsupported':
       return 'Browser storage or cookies are blocked, which prevents Google sign-in.';
     case 'auth/user-disabled':
       return 'This Google account has been disabled.';
     case 'auth/user-mismatch':
-      return 'Please select the same Google account that is currently signed in.';
+      return activeEmail
+        ? `Please select the same Google account you are signed in with (${activeEmail}).`
+        : 'Please select the same Google account that is currently signed in.';
     case 'auth/account-exists-with-different-credential':
       return 'An account already exists with this email using a different sign-in method.';
-    default:
-      return err instanceof Error ? err.message : 'Unable to complete Google verification right now.';
+    case 'auth/too-many-requests':
+      return 'Too many sign-in attempts. Wait a moment and try again.';
+    case 'auth/invalid-api-key':
+    case 'auth/app-not-authorized':
+      return 'Firebase authentication configuration is not authorized for this app.';
+    case 'auth/admin-restricted-operation':
+      return 'Sign-in is temporarily restricted by Firebase project settings.';
+    case 'auth/invalid-phone-number':
+      return 'Enter a valid phone number including the country code (for example +233241234567).';
+    case 'auth/missing-phone-number':
+      return 'Please enter your phone number first.';
+    case 'auth/invalid-verification-code':
+      return 'That verification code is incorrect. Check the SMS and try again.';
+    case 'auth/missing-verification-code':
+      return 'Please enter the 6-digit verification code sent to your phone.';
+    case 'auth/code-expired':
+    case 'auth/session-expired':
+      return 'That verification code has expired. Tap Resend code to receive a new SMS.';
+    case 'auth/captcha-check-failed':
+      return 'Security verification failed. Reload the page and try sending the SMS code again.';
+    case 'auth/billing-not-enabled':
+      return 'Real SMS sending requires Firebase Phone Auth billing (Blaze plan) or test phone numbers configured in Firebase Console.';
+    case 'auth/quota-exceeded':
+      return 'SMS quota has been reached for now. Please try again later or sign in with email.';
+    case 'auth/email-already-in-use':
+      return 'An account already exists with this email. Switch to Sign in instead.';
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+    case 'auth/weak-password':
+      return 'Password must be at least 6 characters long.';
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+    case 'auth/invalid-credential':
+      return 'Incorrect email or password. Please check your details and try again.';
+    case 'auth/internal-error':
+      return 'Authentication encountered an internal error. Verify that Phone and Email/Password sign-in are enabled in Firebase Console.';
+    default: {
+      const rawMsg = err instanceof Error ? err.message : '';
+      if (/access blocked|verification process|not completed/i.test(rawMsg)) {
+        return 'Google blocked access because the OAuth consent screen for this project is unverified or in Testing mode. Use Phone number or Email sign-in instead.';
+      }
+      return rawMsg || 'Unable to complete verification right now.';
+    }
   }
+}
+
+function isPhoneAuthUser(u: User): boolean {
+  return Boolean(
+    u.phoneNumber && u.providerData.some((p) => p.providerId === 'phone')
+  );
+}
+
+function isAccountVerified(u: User): boolean {
+  return Boolean(u.emailVerified || isPhoneAuthUser(u));
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -128,6 +201,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isSwitchingAccount, setIsSwitchingAccount] = useState(false);
   const [savedAccounts, setSavedAccounts] = useState<SavedAccount[]>(() => loadSavedAccounts());
   const [hasGoogleContactsToken, setHasGoogleContactsToken] = useState(false);
+  const [needsEmailVerification, setNeedsEmailVerification] = useState(false);
+  const signInInFlightRef = useRef(false);
+  const recaptchaVerifierRef = useRef<RecaptchaVerifier | null>(null);
+  const confirmationResultRef = useRef<ConfirmationResult | null>(null);
   const [needsProfileSetup, setNeedsProfileSetup] = useState<boolean>(() => {
     try {
       return sessionStorage.getItem(NEEDS_PROFILE_SETUP_KEY) === '1';
@@ -205,11 +282,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           inMemoryGoogleTokenUid = null;
           setHasGoogleContactsToken(false);
           setProfile(null);
-        } else if (inMemoryGoogleTokenUid && inMemoryGoogleTokenUid !== nextUser.uid) {
-          inMemoryGoogleToken = null;
-          inMemoryGoogleTokenUid = null;
-          setHasGoogleContactsToken(false);
-          setProfile(null);
+          setNeedsEmailVerification(false);
+        } else {
+          if (inMemoryGoogleTokenUid && inMemoryGoogleTokenUid !== nextUser.uid) {
+            inMemoryGoogleToken = null;
+            inMemoryGoogleTokenUid = null;
+            setHasGoogleContactsToken(false);
+            setProfile(null);
+          }
+          setNeedsEmailVerification(!isAccountVerified(nextUser));
         }
         setUser(nextUser);
         setAuthReady(true);
@@ -228,7 +309,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   // Ensure profile + publicUser + emailDirectory + phoneDirectory hash exist and sync presence
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!authReady || !user || needsEmailVerification) return;
     let active = true;
     const uid = user.uid;
     const userRef = doc(db, 'users', uid);
@@ -241,7 +322,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const snap = await getDoc(userRef);
         if (!isStillCurrent()) return;
 
-        const displayName = (user.displayName || user.email?.split('@')[0] || 'User').slice(0, LIMITS.DISPLAY_NAME_MAX);
+        const displayName = (
+          user.displayName ||
+          user.email?.split('@')[0] ||
+          user.phoneNumber ||
+          'User'
+        ).slice(0, LIMITS.DISPLAY_NAME_MAX);
         const photoURL = (user.photoURL || '').slice(0, LIMITS.PHOTO_URL_MAX);
         const handle = displayName.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 80);
 
@@ -257,7 +343,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const isNewUser = !snap.exists();
         const existingPhone = snap.exists() ? String(snap.data().phoneNumber || '') : '';
         const targetPhone =
-          regPhone && (!existingPhone || cameFromRegistration) ? regPhone : existingPhone;
+          regPhone && (!existingPhone || cameFromRegistration)
+            ? regPhone
+            : existingPhone || user.phoneNumber || '';
 
         if (isNewUser) {
           await setDoc(userRef, {
@@ -420,11 +508,216 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener('beforeunload', onBeforeUnload);
       setPresence(false);
     };
-  }, [authReady, user, recordSavedAccount]);
+  }, [authReady, user, needsEmailVerification, recordSavedAccount]);
+
+  const clearRecaptcha = useCallback(() => {
+    try {
+      recaptchaVerifierRef.current?.clear();
+    } catch {
+      // ignore cleanup errors
+    }
+    recaptchaVerifierRef.current = null;
+  }, []);
+
+  const cancelPhoneOtp = useCallback(() => {
+    confirmationResultRef.current = null;
+    clearRecaptcha();
+    setAuthError(null);
+  }, [clearRecaptcha]);
+
+  const sendPhoneOtp = useCallback(
+    async (e164Phone: string, recaptchaContainerId: string): Promise<{ ok: boolean; error?: string }> => {
+      setAuthError(null);
+      const cleanPhone = e164Phone.replace(/[^\d+]/g, '');
+      if (!/^\+[1-9]\d{6,14}$/.test(cleanPhone)) {
+        const msg = 'Enter a valid phone number including your country code (e.g. +233241234567).';
+        setAuthError(msg);
+        return { ok: false, error: msg };
+      }
+
+      try {
+        // Reset previous reCAPTCHA instance cleanly so resending never errors
+        clearRecaptcha();
+        const container = document.getElementById(recaptchaContainerId);
+        if (!container) {
+          const msg = 'Verification widget could not be initialized. Reload the page and try again.';
+          setAuthError(msg);
+          return { ok: false, error: msg };
+        }
+        container.innerHTML = '';
+
+        const verifier = new RecaptchaVerifier(auth, recaptchaContainerId, {
+          size: 'invisible',
+        });
+        recaptchaVerifierRef.current = verifier;
+        await verifier.render();
+
+        const confirmation = await signInWithPhoneNumber(auth, cleanPhone, verifier);
+        confirmationResultRef.current = confirmation;
+        return { ok: true };
+      } catch (err: unknown) {
+        clearRecaptcha();
+        const msg = formatGoogleAuthError(err) || 'Could not send SMS verification code right now.';
+        setAuthError(msg);
+        return { ok: false, error: msg };
+      }
+    },
+    [clearRecaptcha]
+  );
+
+  const verifyPhoneOtp = useCallback(
+    async (code: string): Promise<{ ok: boolean; error?: string }> => {
+      setAuthError(null);
+      const digits = code.replace(/\D/g, '');
+      if (digits.length !== 6) {
+        const msg = 'Enter the 6-digit verification code from your SMS message.';
+        setAuthError(msg);
+        return { ok: false, error: msg };
+      }
+      const confirmation = confirmationResultRef.current;
+      if (!confirmation) {
+        const msg = 'Your verification session expired. Please request a new SMS code.';
+        setAuthError(msg);
+        return { ok: false, error: msg };
+      }
+      try {
+        const cred = await confirmation.confirm(digits);
+        confirmationResultRef.current = null;
+        clearRecaptcha();
+        if (cred.user.phoneNumber) {
+          savePendingRegistrationPhone(cred.user.phoneNumber);
+        }
+        setNeedsEmailVerification(false);
+        return { ok: true };
+      } catch (err: unknown) {
+        const msg = formatGoogleAuthError(err) || 'Invalid verification code. Please try again.';
+        setAuthError(msg);
+        return { ok: false, error: msg };
+      }
+    },
+    [clearRecaptcha, savePendingRegistrationPhone]
+  );
+
+  const registerWithEmail = useCallback(
+    async (email: string, password: string): Promise<{ ok: boolean; error?: string }> => {
+      setAuthError(null);
+      const cleanEmail = email.trim();
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        const msg = 'Please enter a valid email address.';
+        setAuthError(msg);
+        return { ok: false, error: msg };
+      }
+      if (password.length < 6) {
+        const msg = 'Password must be at least 6 characters long.';
+        setAuthError(msg);
+        return { ok: false, error: msg };
+      }
+      try {
+        try {
+          sessionStorage.setItem(NEEDS_PROFILE_SETUP_KEY, '1');
+        } catch {
+          // ignore
+        }
+        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+        await sendEmailVerification(cred.user);
+        setNeedsEmailVerification(true);
+        return { ok: true };
+      } catch (err: unknown) {
+        try {
+          sessionStorage.removeItem(NEEDS_PROFILE_SETUP_KEY);
+        } catch {
+          // ignore
+        }
+        const msg = formatGoogleAuthError(err) || 'Could not create your account right now.';
+        setAuthError(msg);
+        return { ok: false, error: msg };
+      }
+    },
+    []
+  );
+
+  const signInWithEmail = useCallback(
+    async (email: string, password: string): Promise<{ ok: boolean; error?: string }> => {
+      setAuthError(null);
+      const cleanEmail = email.trim();
+      if (!cleanEmail || !password) {
+        const msg = 'Enter both your email address and password.';
+        setAuthError(msg);
+        return { ok: false, error: msg };
+      }
+      try {
+        const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+        if (!isAccountVerified(cred.user)) {
+          setNeedsEmailVerification(true);
+        } else {
+          setNeedsEmailVerification(false);
+        }
+        return { ok: true };
+      } catch (err: unknown) {
+        const msg = formatGoogleAuthError(err) || 'Incorrect email or password.';
+        setAuthError(msg);
+        return { ok: false, error: msg };
+      }
+    },
+    []
+  );
+
+  const resendEmailVerification = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+    setAuthError(null);
+    const activeUser = auth.currentUser;
+    if (!activeUser) {
+      return { ok: false, error: 'Sign in with your email first to resend the verification email.' };
+    }
+    try {
+      await sendEmailVerification(activeUser);
+      return { ok: true };
+    } catch (err: unknown) {
+      const msg = formatGoogleAuthError(err) || 'Could not resend the verification email yet. Wait a moment and try again.';
+      setAuthError(msg);
+      return { ok: false, error: msg };
+    }
+  }, []);
+
+  const checkEmailVerified = useCallback(async (): Promise<boolean> => {
+    const activeUser = auth.currentUser;
+    if (!activeUser) return false;
+    try {
+      await reload(activeUser);
+      if (isAccountVerified(activeUser)) {
+        await activeUser.getIdToken(true);
+        setNeedsEmailVerification(false);
+        setUser(auth.currentUser);
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const sendPasswordReset = useCallback(async (email: string): Promise<{ ok: boolean; error?: string }> => {
+    setAuthError(null);
+    const cleanEmail = email.trim();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      const msg = 'Enter a valid email address first to receive a reset link.';
+      setAuthError(msg);
+      return { ok: false, error: msg };
+    }
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+      return { ok: true };
+    } catch (err: unknown) {
+      const msg = formatGoogleAuthError(err) || 'Could not send password reset email.';
+      setAuthError(msg);
+      return { ok: false, error: msg };
+    }
+  }, []);
 
   // Standard Google Sign-In WITHOUT blocking sensitive scopes so verification completes cleanly
   const signInWithGoogle = useCallback(
     async (loginHintEmail?: string, opts?: { isRegistration?: boolean }) => {
+      if (signInInFlightRef.current) return;
+      signInInFlightRef.current = true;
       setAuthError(null);
       try {
         if (opts?.isRegistration) {
@@ -453,15 +746,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
         const msg = formatGoogleAuthError(err);
         if (msg) setAuthError(msg);
+      } finally {
+        signInInFlightRef.current = false;
       }
     },
     []
   );
 
   // Incremental Google Contacts permission requested only when syncing Gmail contacts
-  const connectGoogleContacts = useCallback(async (): Promise<string | null> => {
-    if (inMemoryGoogleToken && inMemoryGoogleTokenUid === auth.currentUser?.uid) {
-      return inMemoryGoogleToken;
+  const connectGoogleContacts = useCallback(async (): Promise<{
+    token: string | null;
+    error?: string | null;
+    cancelled?: boolean;
+  }> => {
+    const activeUser = auth.currentUser;
+    if (inMemoryGoogleToken && inMemoryGoogleTokenUid === activeUser?.uid) {
+      return { token: inMemoryGoogleToken };
     }
     setAuthError(null);
     try {
@@ -469,14 +769,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       for (const scope of GOOGLE_CONTACTS_SCOPES) {
         provider.addScope(scope);
       }
-      const params: Record<string, string> = { prompt: 'consent' };
-      if (auth.currentUser?.email) params.login_hint = auth.currentUser.email;
+      const params: Record<string, string> = {
+        prompt: 'consent',
+        include_granted_scopes: 'true',
+      };
+      if (activeUser?.email) params.login_hint = activeUser.email;
       provider.setCustomParameters(params);
 
       // Use reauthenticateWithPopup when signed in so Google grants Contacts permission
       // to the exact active account without accidentally switching users.
-      const result = auth.currentUser
-        ? await reauthenticateWithPopup(auth.currentUser, provider)
+      const result = activeUser
+        ? await reauthenticateWithPopup(activeUser, provider)
         : await signInWithPopup(auth, provider);
 
       const credential = GoogleAuthProvider.credentialFromResult(result);
@@ -484,13 +787,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         inMemoryGoogleToken = credential.accessToken;
         inMemoryGoogleTokenUid = result.user.uid;
         setHasGoogleContactsToken(true);
-        return credential.accessToken;
+        return { token: credential.accessToken };
       }
-      return null;
+      return {
+        token: null,
+        error: 'Google did not return a Contacts access token. Try again and allow reading Google Contacts.',
+      };
     } catch (err: unknown) {
-      const msg = formatGoogleAuthError(err);
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return { token: null, cancelled: true, error: null };
+      }
+      const msg = formatGoogleAuthError(err, activeUser?.email);
       if (msg) setAuthError(msg);
-      return null;
+      return { token: null, error: msg || 'Unable to connect Google Contacts right now.' };
     }
   }, []);
 
@@ -675,12 +985,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isSwitchingAccount,
         savedAccounts,
         hasGoogleContactsToken,
+        needsEmailVerification,
         needsProfileSetup,
         pendingRegistrationPhone,
         clearAuthError,
         savePendingRegistrationPhone,
         clearPendingRegistrationPhone,
         completeOnboarding,
+        sendPhoneOtp,
+        verifyPhoneOtp,
+        cancelPhoneOtp,
+        registerWithEmail,
+        signInWithEmail,
+        resendEmailVerification,
+        checkEmailVerified,
+        sendPasswordReset,
         signInWithGoogle,
         connectGoogleContacts,
         clearGoogleContactsToken,

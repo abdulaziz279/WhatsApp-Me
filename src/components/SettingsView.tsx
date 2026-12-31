@@ -592,10 +592,10 @@ export function SettingsView({
                 <button
                   type="button"
                   disabled={isSwitchingAccount}
-                  onClick={() => void switchAccount()}
+                  onClick={() => void signOut()}
                   className="inline-flex items-center gap-1 text-xs font-medium text-[#008069] hover:underline disabled:opacity-50 dark:text-[#00a884]"
                 >
-                  <UserPlus className="h-3.5 w-3.5" /> {isSwitchingAccount ? 'Switching...' : 'Add account'}
+                  <UserPlus className="h-3.5 w-3.5" /> Add account
                 </button>
               </div>
 
@@ -636,10 +636,10 @@ export function SettingsView({
                           <button
                             type="button"
                             disabled={isSwitchingAccount}
-                            onClick={() => void switchAccount(acct.email)}
+                            onClick={() => void signOut()}
                             className="rounded-lg bg-[#008069] px-2.5 py-1 text-xs font-medium text-white hover:bg-[#006d59] disabled:opacity-50"
                           >
-                            {isSwitchingAccount ? '...' : 'Switch'}
+                            Switch
                           </button>
                           <button
                             type="button"
@@ -657,11 +657,11 @@ export function SettingsView({
                 <button
                   type="button"
                   disabled={isSwitchingAccount}
-                  onClick={() => void switchAccount()}
+                  onClick={() => void signOut()}
                   className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl border border-dashed border-black/20 px-3 text-xs font-medium text-[#008069] hover:bg-black/3 disabled:opacity-50 dark:border-white/20 dark:text-[#00a884] dark:hover:bg-white/5"
                 >
                   <Plus className="h-4 w-4" />
-                  {isSwitchingAccount ? 'Opening Google account chooser...' : 'Add or switch to another Google account'}
+                  Sign in with another phone number or email
                 </button>
               </div>
             </div>
